@@ -38,6 +38,7 @@ fn main() {
         match a.as_str() {
             "--standalone" => standalone = true,
             "--show-chrome" => {}
+            s if s.starts_with("--cursor=") => {}
             "--bench" => {
                 bench = true;
                 standalone = true;

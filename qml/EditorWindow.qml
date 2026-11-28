@@ -122,6 +122,10 @@ Window {
         if (initialPath !== "" && md.open(initialPath))
             Settings.addRecent(md.filePath);
         edit.forceActiveFocus();
+        // --cursor=N (testing): place the cursor, e.g. inside a code block.
+        const ca = Qt.application.arguments.find(a => a.startsWith("--cursor="));
+        if (ca)
+            Qt.callLater(() => edit.cursorPosition = parseInt(ca.slice(9)));
     }
 
     // Bench / screenshot hooks.

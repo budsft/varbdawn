@@ -553,13 +553,29 @@ void MdEditor::updateReveal()
         return;
     const int a = std::min({m_cursor, m_selStart, m_selEnd});
     const int b = std::max({m_cursor, m_selStart, m_selEnd});
-    const int la = m_doc->findBlock(a).blockNumber();
+    int la = m_doc->findBlock(a).blockNumber();
     int lb = m_doc->findBlock(b).blockNumber();
     lb = std::min(lb, la + 300); // keep huge selections cheap
     // Which segments of the cursor line are revealed decides the key.
     quint64 key = quint64(m_selStart != m_selEnd);
     const auto lines = m_engine->lines();
     const auto segs = m_engine->segs();
+    // Inside a fenced code block, the whole block is "revealed" so both fence
+    // lines show (Obsidian shows them only while the cursor is in the block).
+    auto codeish = [&](int l) {
+        return l >= 0 && size_t(l) < lines.size() && (lines[size_t(l)].kind == K::Code || lines[size_t(l)].kind == K::Fence);
+    };
+    if (codeish(la)) {
+        for (int n = 0; n < 5000 && la > 0 && !(lines[size_t(la)].flags & F::BlockFirst) && codeish(la - 1); ++n)
+            --la;
+    }
+    if (codeish(lb)) {
+        for (int n = 0; n < 5000 && size_t(lb + 1) < lines.size() && !(lines[size_t(lb)].flags & F::BlockLast)
+                        && codeish(lb + 1);
+             ++n)
+            ++lb;
+    }
+    const bool linesChanged = la != m_revealLine || lb != m_revealLine2;
     if (la >= 0 && size_t(la) < lines.size()) {
         const LineInfo &li = lines[size_t(la)];
         const int c = m_cursor - int(li.start);
@@ -575,6 +591,8 @@ void MdEditor::updateReveal()
     m_revealLine2 = lb;
     m_revealKey = key;
     applyLayoutFormats(false);
+    if (linesChanged)
+        scheduleBlockFormats(); // hidden fence lines change height
     scheduleDecorations();
 }
 
@@ -601,7 +619,10 @@ void MdEditor::applyBlockFormats()
     bool any = false;
     for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
         const LineInfo &li = lines[size_t(i)];
-        const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64)) | 1;
+        // A fence line outside the cursor's block collapses to a sliver.
+        const bool fenceHidden = li.kind == K::Fence
+                                 && (m_mode == 2 || (m_mode == 0 && !(i >= m_revealLine && i <= m_revealLine2)));
+        const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64) ^ (fenceHidden << 9)) | 1;
         auto *bd = static_cast<BlockData *>(b.userData());
         if (bd && bd->blockKey == key)
             continue;
@@ -661,7 +682,10 @@ void MdEditor::applyBlockFormats()
             left += w;
             indent = -w;
         }
-        f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
+        if (fenceHidden)
+            f.setLineHeight(1, QTextBlockFormat::FixedHeight);
+        else
+            f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
         f.setTopMargin(top);
         f.setBottomMargin(bottom);
         f.setLeftMargin(left);

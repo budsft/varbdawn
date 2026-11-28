@@ -160,3 +160,32 @@ fn bare_dash_is_not_a_bullet_until_space() {
     let d = analyze("1.");
     assert_eq!(d.lines[0].list, list::NONE);
 }
+
+#[test]
+fn no_setext_headings() {
+    // `-` under text must not turn the text into a heading.
+    let a = analyze("dfdf\n-");
+    assert_eq!(a.lines[0].kind, kind::PARA);
+    assert_eq!(a.lines[1].list, list::NONE);
+    let b = analyze("- dfdf\n- ");
+    assert_eq!(b.lines[0].kind, kind::PARA);
+    assert_eq!(b.lines[1].list, list::BULLET);
+    let c = analyze("text\n---");
+    assert_eq!(c.lines[0].kind, kind::PARA);
+    assert_eq!(c.lines[1].kind, kind::HR);
+    let d = analyze("title\n===");
+    assert_eq!(d.lines[0].kind, kind::PARA);
+    assert!(d.headings.is_empty());
+}
+
+#[test]
+fn fences_reveal_with_the_whole_block() {
+    let a = analyze("```\ncode\n```\nafter");
+    let open = a.segs[a.lines[0].seg_start as usize];
+    assert!(open.style & style::COLLAPSE != 0);
+    // Reveal range covers the block: from the opening fence to the end of
+    // the closing fence (relative to each fence line).
+    assert_eq!((open.reveal_start, open.reveal_end), (0, 12));
+    let close = a.segs[a.lines[2].seg_start as usize];
+    assert_eq!((close.reveal_start, close.reveal_end), (-9, 3));
+}

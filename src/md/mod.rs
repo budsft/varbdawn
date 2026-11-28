@@ -280,16 +280,30 @@ pub fn analyze(text: &str) -> Analysis {
                             ls[l0].level = lvl;
                             headings.push((lvl, l0, m_end..line.end));
                         } else {
-                            // Setext: text lines, then the underline line.
+                            // Setext (`text` over `---` / `===`): Obsidian's
+                            // editor doesn't render these, and they make the
+                            // line above jump to a heading while a list item
+                            // (`-`, then `- `) is being typed below it. The
+                            // text stays a paragraph; the underline shows as
+                            // what it looks like: a rule (`---`), a bullet
+                            // (`- `) or plain text.
+                            let _ = lvl;
                             let l_last = line_of(r.end.saturating_sub(1).max(r.start));
-                            for l in l0..l_last {
-                                ls[l].kind = kind::HEADING;
-                                ls[l].level = lvl;
-                            }
-                            ls[l_last].kind = kind::SETEXT;
                             let ul = line_bytes[l_last]..line_end(l_last);
-                            spans.push(Span { start: ul.start, end: ul.end, style: style::MARKER, reveal: ul.clone() });
-                            headings.push((lvl, l0, line_bytes[l0]..line_end(l0)));
+                            let t = &text[ul.clone()];
+                            let body = t.trim_matches(|c: char| c == ' ' || c == '\t' || c == '>');
+                            if body.len() >= 3 && body.bytes().all(|b| b == b'-' || b == b' ') {
+                                ls[l_last].kind = kind::HR;
+                                spans.push(Span { start: ul.start, end: ul.end, style: style::MARKER | style::COLLAPSE, reveal: ul.clone() });
+                            } else if body == "-" && t.trim_end().len() < t.len() {
+                                let m = t.find('-').unwrap_or(0);
+                                let st = &mut ls[l_last];
+                                st.list = list::BULLET;
+                                st.list_depth = list_depth.max(1);
+                                st.marker_start = m;
+                                st.text_start = t.len();
+                                spans.push(Span { start: ul.start + m, end: ul.start + m + 1, style: style::GHOST, reveal: ul.clone() });
+                            }
                         }
                     }
                     Tag::BlockQuote(_) => {
@@ -315,10 +329,12 @@ pub fn analyze(text: &str) -> Analysis {
                                     ls[l1].kind = kind::FENCE;
                                 }
                                 ls[l1].flags |= flag::BLOCK_LAST;
+                                // Fence lines are hidden unless the cursor is
+                                // somewhere in the block, like Obsidian.
                                 for l in [l0, l1] {
                                     if ls[l].kind == kind::FENCE {
                                         let lr = line_bytes[l]..line_end(l);
-                                        spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER | style::CODE, reveal: lr });
+                                        spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER | style::CODE | style::COLLAPSE, reveal: r.clone() });
                                     }
                                 }
                             }
