@@ -1,0 +1,26 @@
+# Builds the package from this checkout: cd packaging && makepkg -si
+pkgname=varbdawn-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight, Obsidian-compatible markdown editor (Rust + Qt Quick)"
+arch=('x86_64')
+url="https://github.com/budsft/varbdawn"
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'kirigami' 'qqc2-desktop-style')
+makedepends=('rust' 'cargo')
+provides=('varbdawn')
+conflicts=('varbdawn')
+# makepkg's LTO turns the cxx C++ objects into GCC IR the rustc link can't use.
+options=('!lto' '!debug')
+
+build() {
+    cd "$startdir/.."
+    cargo build --release --locked
+}
+
+package() {
+    cd "$startdir/.."
+    install -Dm755 target/release/varbdawn "$pkgdir/usr/bin/varbdawn"
+    install -Dm644 packaging/varbdawn.desktop "$pkgdir/usr/share/applications/varbdawn.desktop"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

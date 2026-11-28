@@ -1,0 +1,226 @@
+#pragma once
+
+#include <QtCore/QFileSystemWatcher>
+#include <QtCore/QHash>
+#include <QtCore/QObject>
+#include <QtCore/QPointer>
+#include <QtCore/QTimer>
+#include <QtCore/QVariant>
+#include <QtGui/QColor>
+#include <QtGui/QFont>
+#include <QtGui/QTextCharFormat>
+#include <QtQml/qqmlregistration.h>
+#include <QtQuick/QQuickTextDocument>
+
+struct Engine; // Rust (src/engine.rs)
+struct EditResult;
+class QTextDocument;
+class QTextBlock;
+
+/// Live Preview for a QML `TextEdit`: keeps the Rust engine's text mirror in
+/// sync with the document, applies the engine's markdown analysis as
+/// per-block `QTextLayout` formats (hiding markup outside the cursor's
+/// element), sets block spacing/indents, exposes decorations (bullets,
+/// checkboxes, quote bars, code backgrounds, rules) for the visible area, and
+/// handles undo, smart editing keys and the file (load, autosave, reload).
+class MdEditor : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(QQuickTextDocument *textDocument READ textDocument WRITE setTextDocument NOTIFY textDocumentChanged)
+    Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition NOTIFY cursorPositionChanged)
+    Q_PROPERTY(int selectionStart READ selectionStart WRITE setSelectionStart NOTIFY selectionChanged)
+    Q_PROPERTY(int selectionEnd READ selectionEnd WRITE setSelectionEnd NOTIFY selectionChanged)
+    /// 0 = Live Preview, 1 = Source, 2 = Reading.
+    Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
+    Q_PROPERTY(QVariantMap theme READ theme WRITE setTheme NOTIFY themeChanged)
+    Q_PROPERTY(qreal viewportTop READ viewportTop WRITE setViewportTop NOTIFY viewportChanged)
+    Q_PROPERTY(qreal viewportHeight READ viewportHeight WRITE setViewportHeight NOTIFY viewportChanged)
+    Q_PROPERTY(qreal textWidth READ textWidth WRITE setTextWidth NOTIFY viewportChanged)
+    Q_PROPERTY(bool autosave READ autosave WRITE setAutosave NOTIFY autosaveChanged)
+    Q_PROPERTY(int autosaveDelay READ autosaveDelay WRITE setAutosaveDelay NOTIFY autosaveChanged)
+
+    Q_PROPERTY(QString filePath READ filePath NOTIFY fileChanged)
+    Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
+    Q_PROPERTY(bool hasFile READ hasFile NOTIFY fileChanged)
+    Q_PROPERTY(bool readOnly READ readOnly NOTIFY fileChanged)
+    Q_PROPERTY(bool dirty READ dirty NOTIFY dirtyChanged)
+    /// "saved", "unsaved", "error"
+    Q_PROPERTY(QString saveState READ saveState NOTIFY dirtyChanged)
+    Q_PROPERTY(QString errorString READ errorString NOTIFY dirtyChanged)
+    Q_PROPERTY(int wordCount READ wordCount NOTIFY statsChanged)
+    Q_PROPERTY(int charCount READ charCount NOTIFY statsChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoStateChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoStateChanged)
+    /// Decorations for the visible area: lists of maps (see decorate()).
+    Q_PROPERTY(QVariantList bullets READ bullets NOTIFY decorationsChanged)
+    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY decorationsChanged)
+    Q_PROPERTY(QVariantList blocks READ blocks NOTIFY decorationsChanged)
+    Q_PROPERTY(QVariantList bars READ bars NOTIFY decorationsChanged)
+    Q_PROPERTY(QVariantList rules READ rules NOTIFY decorationsChanged)
+
+public:
+    explicit MdEditor(QObject *parent = nullptr);
+    ~MdEditor() override;
+
+    QQuickTextDocument *textDocument() const { return m_quickDoc; }
+    void setTextDocument(QQuickTextDocument *d);
+    int cursorPosition() const { return m_cursor; }
+    void setCursorPosition(int p);
+    int selectionStart() const { return m_selStart; }
+    void setSelectionStart(int p);
+    int selectionEnd() const { return m_selEnd; }
+    void setSelectionEnd(int p);
+    int mode() const { return m_mode; }
+    void setMode(int m);
+    QVariantMap theme() const { return m_theme; }
+    void setTheme(const QVariantMap &t);
+    qreal viewportTop() const { return m_vpTop; }
+    void setViewportTop(qreal v);
+    qreal viewportHeight() const { return m_vpHeight; }
+    void setViewportHeight(qreal v);
+    qreal textWidth() const { return m_textWidth; }
+    void setTextWidth(qreal w);
+    bool autosave() const { return m_autosave; }
+    void setAutosave(bool a);
+    int autosaveDelay() const { return m_autosaveDelay; }
+    void setAutosaveDelay(int ms);
+
+    QString filePath() const;
+    QString fileName() const;
+    bool hasFile() const;
+    bool readOnly() const;
+    bool dirty() const;
+    QString saveState() const;
+    QString errorString() const { return m_error; }
+    int wordCount() const;
+    int charCount() const;
+    bool canUndo() const;
+    bool canRedo() const;
+    QVariantList bullets() const { return m_bullets; }
+    QVariantList tasks() const { return m_tasks; }
+    QVariantList blocks() const { return m_blocks; }
+    QVariantList bars() const { return m_bars; }
+    QVariantList rules() const { return m_rules; }
+
+    /// Load `path` ("" = new empty note). Returns false on a read error.
+    Q_INVOKABLE bool open(const QString &path);
+    Q_INVOKABLE bool save();
+    Q_INVOKABLE bool saveAs(const QString &path);
+    /// Save now if there are unsaved changes and a file to save to.
+    Q_INVOKABLE void flush();
+    /// Path a new note would get (for the Save dialog).
+    Q_INVOKABLE QString suggestedPath() const;
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    /// Smart key handling; returns true if the key was consumed.
+    Q_INVOKABLE bool key(int key, int modifiers, const QString &text);
+    Q_INVOKABLE void paste();
+    Q_INVOKABLE void toggleTaskAt(int pos);
+    /// {found, wiki, embed, start, end, resolved, target}
+    Q_INVOKABLE QVariantMap linkAt(int pos) const;
+    /// [{level, line, text, position}]
+    Q_INVOKABLE QVariantList headings() const;
+    /// Document position of the start of `line`.
+    Q_INVOKABLE int lineStart(int line) const;
+    /// Next match of `needle` from `from` ({start, end} or {start:-1}).
+    Q_INVOKABLE QVariantMap find(const QString &needle, int from, bool backwards, bool caseSensitive) const;
+    /// Replace [start, end) with `text` as one undo step.
+    Q_INVOKABLE void replaceRange(int start, int end, const QString &text);
+    /// Replace every match; returns the count.
+    Q_INVOKABLE int replaceAll(const QString &needle, const QString &text, bool caseSensitive);
+    Q_INVOKABLE void setPrefs(bool smartLists, bool pairBrackets, bool pairMarkdown, bool indentTabs, int tabSize);
+    /// Reload from disk after a conflict, dropping local edits.
+    Q_INVOKABLE void reloadFromDisk();
+    /// For --selftest: the engine's text mirror and the document's text.
+    Q_INVOKABLE QString mirrorText() const;
+    Q_INVOKABLE QString documentText() const;
+
+signals:
+    void textDocumentChanged();
+    void cursorPositionChanged();
+    void selectionChanged();
+    void modeChanged();
+    void themeChanged();
+    void viewportChanged();
+    void autosaveChanged();
+    void fileChanged();
+    void dirtyChanged();
+    void statsChanged();
+    void undoStateChanged();
+    void decorationsChanged();
+    /// Ask the TextEdit to select [anchor, cursor] (cursor last).
+    void requestSelection(int anchor, int cursor);
+    /// The file changed on disk while there were unsaved edits (conflict =
+    /// true), or was deleted (conflict = false).
+    void externalChange(bool conflict);
+    void saved();
+
+private:
+    void onContentsChange(int pos, int removed, int added);
+    void analyzeAndFormat();
+    /// Apply layout formats to blocks whose hash changed (or all when
+    /// `force`). Must not edit the document (safe inside contentsChange).
+    void applyLayoutFormats(bool force);
+    void formatBlock(QTextBlock &block, int line, bool revealOnly);
+    /// Block formats (spacing, indents) — edits the document, so deferred.
+    void applyBlockFormats();
+    void scheduleBlockFormats();
+    void scheduleDecorations();
+    void decorate();
+    void updateReveal();
+    void applyResult(const EditResult &r);
+    void applyOps(const EditResult &r, bool record);
+    void rebuildFormats();
+    QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags) const;
+    void markSaved(const QString &err);
+    void watchFile();
+    void onFileChanged();
+    void restartAutosave();
+    QString fullText() const;
+
+    Engine *m_engine = nullptr;
+    QPointer<QQuickTextDocument> m_quickDoc;
+    QPointer<QTextDocument> m_doc;
+    int m_cursor = 0;
+    int m_selStart = 0;
+    int m_selEnd = 0;
+    int m_mode = 0;
+    QVariantMap m_theme;
+    qreal m_vpTop = 0;
+    qreal m_vpHeight = 1000;
+    qreal m_textWidth = 700;
+    bool m_autosave = true;
+    int m_autosaveDelay = 1000;
+    QString m_error;
+    bool m_writeError = false;
+
+    // Re-entrancy guards.
+    bool m_formatting = false; // applying layout/block formats
+    bool m_loading = false;    // setPlainText of a load / reload
+    bool m_replaying = false;  // applying undo/redo ops (not recorded)
+
+    // Lines whose markers are currently revealed by the cursor.
+    int m_revealLine = -1;
+    int m_revealLine2 = -1;
+    quint64 m_revealKey = 0;
+
+    QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules;
+    QTimer m_blockFmtTimer;
+    QTimer m_decoTimer;
+    QTimer m_autosaveTimer;
+    QTimer m_analyzeTimer;
+    QFileSystemWatcher m_watcher;
+    QTimer m_watchDebounce;
+    bool m_lastDirty = false;
+    bool m_lastCanUndo = false;
+    bool m_lastCanRedo = false;
+
+    // Theme-derived.
+    QFont m_font;
+    QFont m_mono;
+    QColor m_text, m_muted, m_faint, m_accent, m_codeBg, m_highlight, m_tagBg, m_tagText, m_link;
+    qreal m_fontPx = 16;
+    mutable QHash<quint64, QTextCharFormat> m_fmtCache;
+};

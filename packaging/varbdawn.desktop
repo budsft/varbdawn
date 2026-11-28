@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=varbdawn
+GenericName=Markdown Editor
+Comment=Lightweight, Obsidian-compatible markdown editor
+Exec=varbdawn %F
+Icon=text-markdown
+Terminal=false
+Categories=Office;TextEditor;Utility;Qt;KDE;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;md;notes;obsidian;editor;
+StartupWMClass=varbdawn

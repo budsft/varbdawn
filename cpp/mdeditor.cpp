@@ -1,0 +1,1249 @@
+#include "mdeditor.h"
+
+#include "varbdawn/src/bridge/ffi.cxx.h"
+
+#include <QtCore/QFileInfo>
+#include <QtGui/QAbstractTextDocumentLayout>
+#include <QtGui/QClipboard>
+#include <QtGui/QFontMetricsF>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QTextBlock>
+#include <QtGui/QTextCursor>
+#include <QtGui/QTextDocument>
+#include <QtGui/QTextLayout>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+// ---- mirrored from src/md/mod.rs
+namespace St {
+constexpr quint32 Bold = 1u << 0, Italic = 1u << 1, Strike = 1u << 2, Code = 1u << 3, Highlight = 1u << 4,
+                  Link = 1u << 5, Url = 1u << 6, Marker = 1u << 7, Collapse = 1u << 8, Ghost = 1u << 9,
+                  Tag = 1u << 10, Comment = 1u << 11, Math = 1u << 12, Html = 1u << 13, Footnote = 1u << 14,
+                  Wikilink = 1u << 15, Done = 1u << 16, Embed = 1u << 17, ListNumber = 1u << 18,
+                  CalloutTitle = 1u << 19, Superscript = 1u << 20;
+}
+namespace K {
+constexpr int Para = 0, Heading = 1, Fence = 2, Code = 3, Hr = 4, Table = 5, TableDelim = 6, FmFence = 7, Fm = 8,
+              Blank = 9, Html = 10, MathFence = 11, Math = 12, FootDef = 13, Setext = 14;
+}
+namespace L {
+constexpr int None = 0, Bullet = 1, Ordered = 2, Task = 3, TaskDone = 4, Cont = 5;
+}
+namespace F {
+constexpr quint16 CalloutHead = 1 << 0, Callout = 1 << 1, BlockFirst = 1 << 2, BlockLast = 1 << 3, Comment = 1 << 4,
+                  TableHead = 1 << 5;
+}
+
+// Obsidian 1.x default theme (app.css): heading sizes, weights, line heights.
+constexpr qreal kHSize[7] = {1.0, 1.618, 1.462, 1.318, 1.188, 1.076, 1.0};
+constexpr int kHWeight[7] = {400, 700, 680, 660, 640, 620, 600};
+constexpr qreal kHLine[7] = {1.5, 1.2, 1.2, 1.3, 1.4, 1.5, 1.5};
+constexpr qreal kLineHeight = 1.5;
+constexpr qreal kSmaller = 0.875;   // --font-smaller (code, tags)
+constexpr qreal kQuoteIndent = 20;  // per blockquote level
+constexpr qreal kCodePadX = 16;     // code block padding (--size-4-4)
+constexpr qreal kCodePadY = 8;      // (--size-4-2)
+constexpr qreal kCalloutPadL = 24;  // callout padding (--size-4-6 / --size-4-3)
+constexpr qreal kCalloutPad = 12;
+
+// Callout colours (Obsidian --callout-* rgb), index = callout type.
+const QColor kCallout[14] = {
+    QColor(8, 109, 221),  QColor(8, 109, 221),  QColor(0, 191, 188),  QColor(8, 109, 221),  QColor(8, 109, 221),
+    QColor(0, 191, 188),  QColor(8, 185, 78),   QColor(236, 117, 0),  QColor(236, 117, 0),  QColor(233, 49, 71),
+    QColor(233, 49, 71),  QColor(233, 49, 71),  QColor(120, 82, 238), QColor(158, 158, 158),
+};
+
+constexpr int kRevealSalt = 0x2545F491;
+
+/// Per-block bookkeeping (QTextBlock::userState holds the layout key).
+class BlockData : public QTextBlockUserData
+{
+public:
+    int blockKey = 0;
+};
+
+QString fromRust(const rust::Vec<uint16_t> &v)
+{
+    return QString(reinterpret_cast<const QChar *>(v.data()), qsizetype(v.size()));
+}
+
+rust::Slice<const uint16_t> toSlice(const QString &s)
+{
+    return {reinterpret_cast<const uint16_t *>(s.utf16()), size_t(s.size())};
+}
+
+QColor col(const QVariantMap &m, const char *key, const QColor &def)
+{
+    const QVariant v = m.value(QLatin1String(key));
+    if (!v.isValid())
+        return def;
+    QColor c = v.value<QColor>();
+    return c.isValid() ? c : QColor(v.toString());
+}
+
+} // namespace
+
+MdEditor::MdEditor(QObject *parent)
+    : QObject(parent)
+{
+    m_engine = engine_new().into_raw();
+    m_blockFmtTimer.setSingleShot(true);
+    m_blockFmtTimer.setInterval(0);
+    connect(&m_blockFmtTimer, &QTimer::timeout, this, &MdEditor::applyBlockFormats);
+    m_decoTimer.setSingleShot(true);
+    m_decoTimer.setInterval(0);
+    connect(&m_decoTimer, &QTimer::timeout, this, &MdEditor::decorate);
+    m_autosaveTimer.setSingleShot(true);
+    connect(&m_autosaveTimer, &QTimer::timeout, this, [this] {
+        if (m_autosave)
+            flush();
+    });
+    m_analyzeTimer.setSingleShot(true);
+    m_analyzeTimer.setInterval(16);
+    connect(&m_analyzeTimer, &QTimer::timeout, this, &MdEditor::analyzeAndFormat);
+    m_watchDebounce.setSingleShot(true);
+    m_watchDebounce.setInterval(150);
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_watchDebounce.start(); });
+    connect(&m_watchDebounce, &QTimer::timeout, this, &MdEditor::onFileChanged);
+    rebuildFormats();
+}
+
+MdEditor::~MdEditor()
+{
+    (void)rust::Box<Engine>::from_raw(m_engine);
+}
+
+// ---------------------------------------------------------------- properties
+
+void MdEditor::setTextDocument(QQuickTextDocument *d)
+{
+    if (m_quickDoc == d)
+        return;
+    if (m_doc)
+        disconnect(m_doc, nullptr, this, nullptr);
+    m_quickDoc = d;
+    m_doc = d ? d->textDocument() : nullptr;
+    if (m_doc) {
+        // We own undo (see src/text.rs); block formats would otherwise be
+        // undo steps and clear the redo stack.
+        m_doc->setUndoRedoEnabled(false);
+        connect(m_doc, &QTextDocument::contentsChange, this, &MdEditor::onContentsChange);
+        connect(m_doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this,
+                &MdEditor::scheduleDecorations);
+        m_engine->reset_text(toSlice(fullText()));
+        rebuildFormats();
+        analyzeAndFormat();
+    }
+    emit textDocumentChanged();
+}
+
+void MdEditor::setCursorPosition(int p)
+{
+    if (m_cursor == p)
+        return;
+    // A cursor jump (not caused by typing) starts a new undo group.
+    if (m_engine)
+        m_engine->break_group();
+    m_cursor = p;
+    emit cursorPositionChanged();
+    updateReveal();
+}
+
+void MdEditor::setSelectionStart(int p)
+{
+    if (m_selStart == p)
+        return;
+    m_selStart = p;
+    emit selectionChanged();
+    updateReveal();
+}
+
+void MdEditor::setSelectionEnd(int p)
+{
+    if (m_selEnd == p)
+        return;
+    m_selEnd = p;
+    emit selectionChanged();
+    updateReveal();
+}
+
+void MdEditor::setMode(int m)
+{
+    if (m_mode == m)
+        return;
+    m_mode = m;
+    emit modeChanged();
+    applyLayoutFormats(true);
+    scheduleBlockFormats();
+    scheduleDecorations();
+}
+
+void MdEditor::setTheme(const QVariantMap &t)
+{
+    m_theme = t;
+    rebuildFormats();
+    if (m_doc) {
+        for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next())
+            if (auto *bd = static_cast<BlockData *>(b.userData()))
+                bd->blockKey = 0;
+        applyLayoutFormats(true);
+        scheduleBlockFormats();
+    }
+    emit themeChanged();
+}
+
+void MdEditor::setViewportTop(qreal v)
+{
+    if (qFuzzyCompare(m_vpTop, v))
+        return;
+    m_vpTop = v;
+    emit viewportChanged();
+    scheduleDecorations();
+}
+
+void MdEditor::setViewportHeight(qreal v)
+{
+    if (qFuzzyCompare(m_vpHeight, v))
+        return;
+    m_vpHeight = v;
+    emit viewportChanged();
+    scheduleDecorations();
+}
+
+void MdEditor::setTextWidth(qreal w)
+{
+    if (qFuzzyCompare(m_textWidth, w))
+        return;
+    m_textWidth = w;
+    emit viewportChanged();
+    scheduleDecorations();
+}
+
+void MdEditor::setAutosave(bool a)
+{
+    if (m_autosave == a)
+        return;
+    m_autosave = a;
+    emit autosaveChanged();
+    if (a)
+        restartAutosave();
+}
+
+void MdEditor::setAutosaveDelay(int ms)
+{
+    if (m_autosaveDelay == ms)
+        return;
+    m_autosaveDelay = std::max(100, ms);
+    emit autosaveChanged();
+}
+
+QString MdEditor::filePath() const { return QString::fromStdString(std::string(m_engine->path())); }
+QString MdEditor::fileName() const { return QString::fromStdString(std::string(m_engine->file_name())); }
+bool MdEditor::hasFile() const { return m_engine->has_path(); }
+bool MdEditor::readOnly() const { return m_engine->is_read_only(); }
+bool MdEditor::dirty() const { return m_engine->is_dirty(); }
+int MdEditor::wordCount() const { return int(m_engine->words()); }
+int MdEditor::charCount() const { return int(m_engine->chars()); }
+bool MdEditor::canUndo() const { return m_engine->can_undo(); }
+bool MdEditor::canRedo() const { return m_engine->can_redo(); }
+
+QString MdEditor::saveState() const
+{
+    if (m_writeError)
+        return QStringLiteral("error");
+    return dirty() ? QStringLiteral("unsaved") : QStringLiteral("saved");
+}
+
+QString MdEditor::mirrorText() const
+{
+    const auto t = m_engine->text();
+    return QString(reinterpret_cast<const QChar *>(t.data()), qsizetype(t.size()));
+}
+
+QString MdEditor::documentText() const
+{
+    return fullText();
+}
+
+QString MdEditor::fullText() const
+{
+    if (!m_doc)
+        return {};
+    QString t = m_doc->toRawText();
+    t.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    return t;
+}
+
+// ---------------------------------------------------------------- sync
+
+void MdEditor::onContentsChange(int pos, int removed, int added)
+{
+    if (m_formatting || m_loading || !m_doc)
+        return;
+    const int docLen = m_doc->characterCount() - 1;
+    const int mirrorLen = int(m_engine->text_len());
+    bool ok = false;
+    // QTextDocument sometimes counts the final paragraph separator in both
+    // `removed` and `added`; trim it when the numbers don't add up.
+    if (mirrorLen - removed + added != docLen && removed > 0 && added > 0
+        && mirrorLen - (removed - 1) + (added - 1) == docLen) {
+        removed -= 1;
+        added -= 1;
+    }
+    if (mirrorLen - removed + added == docLen && pos + added <= docLen) {
+        QTextCursor c(m_doc);
+        c.setPosition(pos);
+        c.setPosition(pos + added, QTextCursor::KeepAnchor);
+        QString ins = c.selectedText();
+        ins.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        if (ins.size() == added)
+            ok = m_engine->apply_change(size_t(pos), size_t(removed), toSlice(ins), !m_replaying, size_t(m_cursor));
+    }
+    if (!ok)
+        m_engine->resync(toSlice(fullText()), !m_replaying, size_t(m_cursor));
+
+    m_writeError = false;
+    if (m_engine->text_len() > 400000)
+        m_analyzeTimer.start(); // coalesce fast typing in very large notes
+    else
+        analyzeAndFormat();
+    restartAutosave();
+}
+
+void MdEditor::analyzeAndFormat()
+{
+    if (!m_doc)
+        return;
+    m_engine->analyze();
+    if (int(m_engine->lines().size()) != m_doc->blockCount()) {
+        // Mirror out of sync (e.g. U+2028 from an input method): resync.
+        m_engine->resync(toSlice(fullText()), false, size_t(m_cursor));
+        m_engine->analyze();
+    }
+    applyLayoutFormats(false);
+    scheduleBlockFormats();
+    scheduleDecorations();
+    emit statsChanged();
+    const bool d = dirty();
+    if (d != m_lastDirty) {
+        m_lastDirty = d;
+        emit dirtyChanged();
+    }
+    if (canUndo() != m_lastCanUndo || canRedo() != m_lastCanRedo) {
+        m_lastCanUndo = canUndo();
+        m_lastCanRedo = canRedo();
+        emit undoStateChanged();
+    }
+}
+
+// ---------------------------------------------------------------- formats
+
+void MdEditor::rebuildFormats()
+{
+    const QVariantMap &t = m_theme;
+    const bool dark = t.value(QStringLiteral("dark"), true).toBool();
+    m_text = col(t, "text", dark ? QColor("#dadada") : QColor("#222222"));
+    m_muted = col(t, "muted", dark ? QColor("#b3b3b3") : QColor("#5c5c5c"));
+    m_faint = col(t, "faint", dark ? QColor("#666666") : QColor("#ababab"));
+    m_accent = col(t, "accent", QColor::fromHslF(258 / 360.0, 0.88, 0.66));
+    m_link = col(t, "link", m_accent);
+    m_codeBg = col(t, "codeBg", dark ? QColor("#232323") : QColor("#fafafa"));
+    m_highlight = col(t, "highlight", dark ? QColor(224, 222, 113, 77) : QColor(224, 172, 0, 77));
+    m_tagBg = col(t, "tagBg", QColor(m_accent.red(), m_accent.green(), m_accent.blue(), 38));
+    m_tagText = col(t, "tagText", m_accent);
+    m_fontPx = t.value(QStringLiteral("fontSize"), 16.0).toReal();
+    m_font = QFont(t.value(QStringLiteral("fontFamily")).toString());
+    if (m_font.family().isEmpty())
+        m_font = QGuiApplication::font();
+    m_font.setPixelSize(int(std::lround(m_fontPx)));
+    const QString mono = t.value(QStringLiteral("monoFamily")).toString();
+    m_mono = QFont(mono.isEmpty() ? QStringLiteral("monospace") : mono);
+    m_mono.setStyleHint(QFont::Monospace);
+    m_fmtCache.clear();
+}
+
+QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags) const
+{
+    const bool comment = (flags & F::Comment) || (style & St::Comment);
+    const quint64 key = quint64(style) | (quint64(kind & 0x1f) << 32) | (quint64(level & 0x1f) << 37)
+                        | (quint64(hidden) << 42) | (quint64(ghost) << 43) | (quint64(comment) << 44);
+    auto it = m_fmtCache.constFind(key);
+    if (it != m_fmtCache.constEnd())
+        return *it;
+
+    QTextCharFormat f;
+    // QtQuick's text node engine only honours additional formats that carry
+    // a foreground or background brush (strike-through, underline and
+    // backgrounds of other ranges are dropped), so always set one.
+    f.setForeground(m_text);
+    qreal px = m_fontPx;
+    // ---- line kind
+    switch (kind) {
+    case K::Heading:
+        px = m_fontPx * kHSize[std::clamp(level, 1, 6)];
+        f.setFontWeight(kHWeight[std::clamp(level, 1, 6)]);
+        break;
+    case K::Code:
+    case K::Fence:
+    case K::Fm:
+    case K::FmFence:
+        f.setFontFamilies({m_mono.family()});
+        f.setFontFixedPitch(true);
+        px = m_fontPx * kSmaller;
+        if (kind == K::Fm)
+            f.setForeground(m_muted);
+        break;
+    case K::Math:
+    case K::MathFence:
+        f.setForeground(m_muted);
+        break;
+    default:
+        break;
+    }
+    // ---- inline styles
+    if (style & St::Bold)
+        f.setFontWeight(kind == K::Heading ? std::min(900, kHWeight[std::clamp(level, 1, 6)] + 100) : 600);
+    if (style & St::Italic)
+        f.setFontItalic(true);
+    if (style & (St::Strike | St::Done))
+        f.setFontStrikeOut(true);
+    if (style & St::Done)
+        f.setForeground(m_muted);
+    if (style & St::Code && kind != K::Code && kind != K::Fence) {
+        f.setFontFamilies({m_mono.family()});
+        f.setFontFixedPitch(true);
+        px *= kSmaller;
+        if (!(style & St::Marker) || true)
+            f.setBackground(m_codeBg);
+    }
+    if (style & St::Highlight) {
+        f.setBackground(m_highlight);
+        f.setForeground(m_text);
+    }
+    if (style & (St::Link | St::Wikilink | St::Embed)) {
+        f.setForeground(m_link);
+        f.setFontUnderline(true);
+        f.setUnderlineColor(QColor(m_link.red(), m_link.green(), m_link.blue(), 110));
+    }
+    if (style & St::Tag) {
+        f.setForeground(m_tagText);
+        f.setBackground(m_tagBg);
+        px *= kSmaller;
+    }
+    if (style & (St::Math))
+        f.setForeground(m_muted);
+    if (style & St::Html)
+        f.setForeground(m_faint);
+    if (style & St::Footnote)
+        f.setForeground(m_link);
+    if (style & St::Superscript)
+        f.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+    if (style & St::ListNumber)
+        f.setForeground(m_faint);
+    if (style & St::CalloutTitle) {
+        f.setFontWeight(600);
+        f.setForeground(kCallout[std::clamp(level, 0, 13)]);
+    }
+    if (style & (St::Marker | St::Url)) {
+        f.setForeground(m_faint);
+        if (!(style & (St::Code | St::Highlight | St::Tag)))
+            f.clearBackground();
+        if (style & St::Url)
+            f.setFontUnderline(false);
+    }
+    if (comment) {
+        f.setForeground(m_faint);
+        f.clearBackground();
+    }
+    if (ghost) {
+        f.setForeground(Qt::transparent);
+    }
+    if (hidden) {
+        // Collapse to (almost) zero width: transparent, 1 px, letter spacing
+        // 1 % of the advance. (Negative absolute spacing would be exact, but
+        // QtQuick's text node engine then misplaces backgrounds and
+        // underlines of the neighbouring ranges.)
+        f.setForeground(Qt::transparent);
+        f.clearBackground();
+        f.setFontUnderline(false);
+        f.setFontStrikeOut(false);
+        // Superscript would scale 1 px down to 0 px.
+        f.setVerticalAlignment(QTextCharFormat::AlignNormal);
+        px = 1;
+        f.setFontLetterSpacingType(QFont::PercentageSpacing);
+        f.setFontLetterSpacing(1);
+    }
+    f.setProperty(QTextFormat::FontPixelSize, int(std::max<qreal>(1, std::lround(px))));
+    m_fmtCache.insert(key, f);
+    return f;
+}
+
+void MdEditor::formatBlock(QTextBlock &block, int line, bool)
+{
+    const auto lines = m_engine->lines();
+    const auto segs = m_engine->segs();
+    if (line < 0 || size_t(line) >= lines.size())
+        return;
+    const LineInfo &li = lines[size_t(line)];
+    const int bpos = block.position();
+    const int a = std::min(m_selStart, m_selEnd) - bpos, b = std::max(m_selStart, m_selEnd) - bpos;
+    const int c = m_cursor - bpos;
+    const bool revealLine = line >= m_revealLine && line <= m_revealLine2;
+
+    QList<QTextLayout::FormatRange> ranges;
+    const bool base = li.kind == K::Heading || li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm
+                      || li.kind == K::FmFence || li.kind == K::Math || li.kind == K::MathFence
+                      || (li.flags & F::Comment);
+    if (base && li.len > 0)
+        ranges.append({0, int(li.len), charFormat(0, li.kind, li.level, false, false, li.flags)});
+    for (uint32_t i = li.seg_start; i < li.seg_start + li.seg_count; ++i) {
+        const Seg &s = segs[i];
+        bool revealed = false;
+        if (revealLine) {
+            revealed = (c >= s.reveal_start && c <= s.reveal_end) || (a < s.reveal_end && b > s.reveal_start);
+        }
+        const bool always = (s.style & St::Collapse) && (s.style & St::Ghost);
+        const bool hidden = (s.style & St::Collapse) && ((m_mode == 0 && (!revealed || always)) || m_mode == 2);
+        const bool ghost = (s.style & St::Ghost) && m_mode != 1;
+        ranges.append({int(s.start), int(s.len), charFormat(s.style, li.kind, li.level, hidden, ghost, li.flags)});
+    }
+    block.layout()->setFormats(ranges);
+}
+
+void MdEditor::applyLayoutFormats(bool force)
+{
+    if (!m_doc)
+        return;
+    const auto lines = m_engine->lines();
+    if (int(lines.size()) != m_doc->blockCount())
+        return;
+    m_formatting = true;
+    int runStart = -1, runEnd = -1;
+    auto flush = [&] {
+        if (runStart >= 0)
+            m_doc->markContentsDirty(runStart, runEnd - runStart);
+        runStart = runEnd = -1;
+    };
+    int i = 0;
+    for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
+        const LineInfo &li = lines[size_t(i)];
+        const bool rev = i >= m_revealLine && i <= m_revealLine2 && m_mode == 0;
+        const int key = int(rev ? (li.hash ^ quint32(kRevealSalt) ^ quint32(m_revealKey)) : li.hash);
+        if (!force && b.userState() == key)
+            continue;
+        formatBlock(b, i, false);
+        b.setUserState(key);
+        if (runStart >= 0 && b.position() <= runEnd) {
+            runEnd = b.position() + b.length();
+        } else {
+            flush();
+            runStart = b.position();
+            runEnd = b.position() + b.length();
+        }
+    }
+    flush();
+    m_formatting = false;
+}
+
+void MdEditor::updateReveal()
+{
+    if (!m_doc || m_engine->lines().size() != size_t(m_doc->blockCount()))
+        return;
+    const int a = std::min({m_cursor, m_selStart, m_selEnd});
+    const int b = std::max({m_cursor, m_selStart, m_selEnd});
+    const int la = m_doc->findBlock(a).blockNumber();
+    int lb = m_doc->findBlock(b).blockNumber();
+    lb = std::min(lb, la + 300); // keep huge selections cheap
+    // Which segments of the cursor line are revealed decides the key.
+    quint64 key = quint64(m_selStart != m_selEnd);
+    const auto lines = m_engine->lines();
+    const auto segs = m_engine->segs();
+    if (la >= 0 && size_t(la) < lines.size()) {
+        const LineInfo &li = lines[size_t(la)];
+        const int c = m_cursor - int(li.start);
+        for (uint32_t i = li.seg_start; i < li.seg_start + li.seg_count; ++i) {
+            const Seg &s = segs[i];
+            if ((s.style & St::Collapse) && c >= s.reveal_start && c <= s.reveal_end)
+                key = key * 131 + i + 1;
+        }
+    }
+    if (la == m_revealLine && lb == m_revealLine2 && key == m_revealKey && m_selStart == m_selEnd)
+        return;
+    m_revealLine = la;
+    m_revealLine2 = lb;
+    m_revealKey = key;
+    applyLayoutFormats(false);
+    scheduleDecorations();
+}
+
+// ---------------------------------------------------------------- block formats
+
+void MdEditor::scheduleBlockFormats()
+{
+    if (!m_blockFmtTimer.isActive())
+        m_blockFmtTimer.start();
+}
+
+void MdEditor::applyBlockFormats()
+{
+    if (!m_doc)
+        return;
+    const auto lines = m_engine->lines();
+    if (int(lines.size()) != m_doc->blockCount())
+        return;
+    const QFontMetricsF fm(m_font);
+    const qreal tab = fm.horizontalAdvance(QLatin1Char(' ')) * 4;
+    m_formatting = true;
+    int i = 0;
+    QTextCursor cur(m_doc);
+    bool any = false;
+    for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
+        const LineInfo &li = lines[size_t(i)];
+        const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64)) | 1;
+        auto *bd = static_cast<BlockData *>(b.userData());
+        if (bd && bd->blockKey == key)
+            continue;
+
+        QTextBlockFormat f;
+        qreal lh = kLineHeight * m_fontPx;
+        qreal top = 0, bottom = 0, left = 0, right = 0, indent = 0;
+        if (li.kind == K::Heading) {
+            const int lv = std::clamp<int>(li.level, 1, 6);
+            lh = kHLine[lv] * m_fontPx * kHSize[lv];
+            if (i > 0)
+                top = m_fontPx * (lv <= 2 ? 1.0 : 0.75);
+        } else if (li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm || li.kind == K::FmFence) {
+            lh = kLineHeight * m_fontPx * kSmaller;
+            left = right = kCodePadX;
+            if (li.flags & F::BlockFirst)
+                top = kCodePadY;
+            if (li.flags & F::BlockLast)
+                bottom = kCodePadY;
+        }
+        if (li.quote > 0) {
+            if (li.flags & F::Callout) {
+                left += kCalloutPadL + (li.quote - 1) * kQuoteIndent;
+                right += kCalloutPad;
+                if (li.flags & F::CalloutHead)
+                    top += kCalloutPad;
+                const bool last = size_t(i + 1) >= lines.size() || !(lines[size_t(i + 1)].flags & F::Callout)
+                                  || (lines[size_t(i + 1)].flags & F::CalloutHead);
+                if (last)
+                    bottom += kCalloutPad;
+            } else {
+                left += li.quote * kQuoteIndent;
+            }
+        }
+        if (m_mode != 1 && (li.list == L::Bullet || li.list == L::Ordered || li.list == L::Task || li.list == L::TaskDone)) {
+            // Hanging indent: wrapped lines line up with the item text.
+            const QString line = b.text();
+            qreal w = 0;
+            const int upto = std::min<int>(li.text_start, line.size());
+            int qskip = 0;
+            if (li.quote > 0) {
+                // The `> ` prefix is collapsed; don't count it.
+                while (qskip < upto && (line[qskip] == QLatin1Char('>') || line[qskip] == QLatin1Char(' ')))
+                    ++qskip;
+            }
+            // Task lines: the `- ` before the box is collapsed.
+            const bool task = li.list == L::Task || li.list == L::TaskDone;
+            const int boxStart = line.indexOf(QLatin1Char('['), li.marker_start);
+            for (int k = qskip; k < upto; ++k) {
+                if (task && k >= li.marker_start && k < boxStart)
+                    continue;
+                if (line[k] == QLatin1Char('\t'))
+                    w = (std::floor(w / tab) + 1) * tab;
+                else
+                    w += fm.horizontalAdvance(line[k]);
+            }
+            left += w;
+            indent = -w;
+        }
+        f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
+        f.setTopMargin(top);
+        f.setBottomMargin(bottom);
+        f.setLeftMargin(left);
+        f.setRightMargin(right);
+        f.setTextIndent(indent);
+
+        const QTextBlockFormat old = b.blockFormat();
+        if (old.lineHeight() != f.lineHeight() || old.lineHeightType() != f.lineHeightType()
+            || old.topMargin() != top || old.bottomMargin() != bottom || old.leftMargin() != left
+            || old.rightMargin() != right || old.textIndent() != indent) {
+            cur.setPosition(b.position());
+            cur.setBlockFormat(f);
+            any = true;
+        }
+        if (!bd) {
+            bd = new BlockData;
+            b.setUserData(bd);
+        }
+        bd->blockKey = key;
+    }
+    m_formatting = false;
+    if (any)
+        scheduleDecorations();
+}
+
+// ---------------------------------------------------------------- decorations
+
+void MdEditor::scheduleDecorations()
+{
+    if (!m_decoTimer.isActive())
+        m_decoTimer.start();
+}
+
+void MdEditor::decorate()
+{
+    QVariantList bullets, tasks, blocks, bars, rules;
+    if (m_doc && m_engine->lines().size() == size_t(m_doc->blockCount())) {
+        const auto lines = m_engine->lines();
+        QAbstractTextDocumentLayout *lay = m_doc->documentLayout();
+        const qreal top = m_vpTop - m_vpHeight, bottom = m_vpTop + 2 * m_vpHeight;
+        int pos = lay->hitTest(QPointF(1, std::max<qreal>(0, top)), Qt::FuzzyHit);
+        QTextBlock b = m_doc->findBlock(std::max(0, pos));
+        if (!b.isValid())
+            b = m_doc->begin();
+        // Start a little earlier so groups (code blocks, quotes) that begin
+        // above the viewport are complete.
+        for (int back = 0; back < 200 && b.previous().isValid(); ++back) {
+            const LineInfo &li = lines[size_t(b.blockNumber())];
+            if (li.kind != K::Code && li.kind != K::Fence && li.kind != K::Fm && li.quote == 0)
+                break;
+            b = b.previous();
+        }
+        const QFontMetricsF fm(m_font);
+        const qreal xh = fm.xHeight();
+        const qreal width = m_textWidth;
+        // Open groups: background block and quote bars per depth.
+        struct Group {
+            qreal y0 = -1, y1 = 0;
+            QColor color;
+            int kind = 0; // 1 code, 2 front matter, 3 callout
+        } grp;
+        auto closeGroup = [&] {
+            if (grp.y0 >= 0) {
+                QVariantMap m;
+                m[QStringLiteral("y")] = grp.y0;
+                m[QStringLiteral("h")] = grp.y1 - grp.y0;
+                m[QStringLiteral("color")] = grp.color;
+                m[QStringLiteral("kind")] = grp.kind;
+                blocks.append(m);
+            }
+            grp = Group{};
+        };
+        qreal barY0[8], barY1[8];
+        int barX[8];
+        for (int d = 0; d < 8; ++d)
+            barY0[d] = -1, barY1[d] = 0, barX[d] = 0;
+        auto closeBar = [&](int d) {
+            if (barY0[d] >= 0) {
+                QVariantMap m;
+                m[QStringLiteral("x")] = barX[d];
+                m[QStringLiteral("y")] = barY0[d];
+                m[QStringLiteral("h")] = barY1[d] - barY0[d];
+                bars.append(m);
+            }
+            barY0[d] = -1;
+        };
+
+        for (; b.isValid(); b = b.next()) {
+            const int ln = b.blockNumber();
+            const LineInfo &li = lines[size_t(ln)];
+            const QRectF br = lay->blockBoundingRect(b);
+            if (br.top() > bottom) {
+                break;
+            }
+            QTextLayout *tl = b.layout();
+            const bool revealed = ln >= m_revealLine && ln <= m_revealLine2;
+
+            // Background groups.
+            int gk = 0;
+            QColor gc;
+            if (m_mode != 1 && (li.kind == K::Code || li.kind == K::Fence)) {
+                gk = 1;
+                gc = m_codeBg;
+            } else if (m_mode != 1 && (li.kind == K::Fm || li.kind == K::FmFence)) {
+                gk = 2;
+                gc = m_codeBg;
+            } else if (m_mode != 1 && (li.flags & F::Callout)) {
+                gk = 3;
+                QColor c = kCallout[std::clamp<int>(li.level, 0, 13)];
+                c.setAlpha(26);
+                gc = c;
+            }
+            const bool startsNew = (li.flags & (F::BlockFirst | F::CalloutHead)) != 0;
+            if (gk != grp.kind || startsNew || gc != grp.color)
+                closeGroup();
+            if (gk) {
+                if (grp.y0 < 0) {
+                    grp.y0 = br.top();
+                    grp.kind = gk;
+                    grp.color = gc;
+                }
+                grp.y1 = br.bottom();
+            }
+
+            // Quote bars (not for callouts).
+            const int depth = (li.flags & F::Callout) || m_mode == 1 ? 0 : std::min<int>(li.quote, 8);
+            for (int d = 0; d < 8; ++d) {
+                if (d < depth) {
+                    if (barY0[d] < 0) {
+                        barY0[d] = br.top();
+                        barX[d] = int(d * kQuoteIndent);
+                    }
+                    barY1[d] = br.bottom();
+                } else {
+                    closeBar(d);
+                }
+            }
+
+            if (m_mode == 1 || !tl || tl->lineCount() == 0)
+                continue;
+            const QTextLine first = tl->lineAt(0);
+            const qreal lineTop = br.top() + first.y();
+            const qreal mid = lineTop + first.ascent() - xh / 2;
+
+            if (li.list == L::Bullet) {
+                const qreal x0 = first.cursorToX(li.marker_start);
+                const qreal x1 = first.cursorToX(li.marker_start + 1);
+                QVariantMap m;
+                m[QStringLiteral("x")] = br.left() + (x0 + x1) / 2;
+                m[QStringLiteral("y")] = mid;
+                bullets.append(m);
+            } else if (li.list == L::Task || li.list == L::TaskDone) {
+                const int box = std::max<int>(li.marker_start, b.text().indexOf(QLatin1Char('['), li.marker_start));
+                QVariantMap m;
+                m[QStringLiteral("x")] = br.left() + first.cursorToX(box);
+                m[QStringLiteral("y")] = mid;
+                m[QStringLiteral("checked")] = li.list == L::TaskDone;
+                m[QStringLiteral("pos")] = b.position();
+                tasks.append(m);
+            }
+            if (li.kind == K::Hr && (m_mode == 2 || !revealed)) {
+                QVariantMap m;
+                m[QStringLiteral("y")] = br.top() + br.height() / 2;
+                rules.append(m);
+            }
+        }
+        closeGroup();
+        for (int d = 0; d < 8; ++d)
+            closeBar(d);
+        Q_UNUSED(width);
+    }
+    m_bullets = bullets;
+    m_tasks = tasks;
+    m_blocks = blocks;
+    m_bars = bars;
+    m_rules = rules;
+    emit decorationsChanged();
+}
+
+// ---------------------------------------------------------------- editing
+
+void MdEditor::applyOps(const EditResult &r, bool record)
+{
+    if (!m_doc)
+        return;
+    const bool wasReplaying = m_replaying;
+    m_replaying = !record;
+    QTextCursor c(m_doc);
+    c.beginEditBlock();
+    for (const EditOp &op : r.ops) {
+        c.setPosition(int(op.pos));
+        if (op.remove)
+            c.setPosition(int(op.pos + op.remove), QTextCursor::KeepAnchor);
+        c.insertText(fromRust(op.insert));
+    }
+    c.endEditBlock();
+    m_replaying = wasReplaying;
+}
+
+void MdEditor::applyResult(const EditResult &r)
+{
+    if (!r.valid)
+        return;
+    m_engine->begin_compound();
+    applyOps(r, true);
+    m_engine->end_compound();
+    emit requestSelection(int(r.anchor), int(r.cursor));
+}
+
+void MdEditor::undo()
+{
+    EditResult r = m_engine->undo();
+    if (!r.valid)
+        return;
+    applyOps(r, false);
+    analyzeAndFormat();
+    emit requestSelection(int(r.cursor), int(r.cursor));
+}
+
+void MdEditor::redo()
+{
+    EditResult r = m_engine->redo();
+    if (!r.valid)
+        return;
+    applyOps(r, false);
+    analyzeAndFormat();
+    emit requestSelection(int(r.cursor), int(r.cursor));
+}
+
+bool MdEditor::key(int key, int modifiers, const QString &text)
+{
+    if (!m_doc || readOnly() || m_mode == 2)
+        return false;
+    const bool ctrl = modifiers & Qt::ControlModifier;
+    const bool shift = modifiers & Qt::ShiftModifier;
+    const bool alt = modifiers & Qt::AltModifier;
+    const size_t cur = size_t(m_cursor);
+    // TextEdit's anchor is whichever selection end isn't the cursor.
+    const size_t anc = size_t(m_selStart == m_cursor ? m_selEnd : m_selStart);
+    auto smart = [&](uint8_t op, uint16_t ch = 0) {
+        EditResult r = m_engine->smart(op, cur, anc, ch, rust::Str());
+        if (!r.valid)
+            return false;
+        applyResult(r);
+        return true;
+    };
+
+    if (ctrl && !alt) {
+        switch (key) {
+        case Qt::Key_Z:
+            shift ? redo() : undo();
+            return true;
+        case Qt::Key_Y:
+            redo();
+            return true;
+        case Qt::Key_B:
+            return smart(5);
+        case Qt::Key_I:
+            return smart(6);
+        case Qt::Key_K:
+            return smart(10);
+        case Qt::Key_L:
+            return smart(12);
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            smart(13);
+            return true;
+        case Qt::Key_V:
+            if (shift)
+                return false;
+            paste();
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (alt)
+        return false;
+    switch (key) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        if (smart(0))
+            return true;
+        {
+            // Plain newline. Shift+Enter would insert U+2028 otherwise.
+            EditResult r;
+            r.valid = true;
+            const size_t a = std::min(cur, anc), b = std::max(cur, anc);
+            EditOp op;
+            op.pos = a;
+            op.remove = b - a;
+            op.insert.push_back(uint16_t('\n'));
+            r.ops.push_back(std::move(op));
+            r.cursor = r.anchor = a + 1;
+            applyResult(r);
+        }
+        return true;
+    case Qt::Key_Tab:
+        return smart(1);
+    case Qt::Key_Backtab:
+        return smart(2);
+    case Qt::Key_Backspace:
+        return smart(3);
+    case Qt::Key_Insert:
+        if (shift) {
+            paste();
+            return true;
+        }
+        return false;
+    default:
+        break;
+    }
+    if (text.size() == 1) {
+        const QChar ch = text.at(0);
+        if (QStringLiteral("([{)]}*_~=`$").contains(ch))
+            return smart(4, ch.unicode());
+    }
+    return false;
+}
+
+void MdEditor::paste()
+{
+    if (!m_doc || readOnly())
+        return;
+    const QString clip = QGuiApplication::clipboard()->text();
+    if (clip.isEmpty())
+        return;
+    const size_t cur = size_t(m_cursor);
+    const size_t anc = size_t(m_selStart == m_cursor ? m_selEnd : m_selStart);
+    const QByteArray utf8 = clip.toUtf8();
+    EditResult r = m_engine->smart(11, cur, anc, 0, rust::Str(utf8.constData(), size_t(utf8.size())));
+    applyResult(r);
+}
+
+void MdEditor::toggleTaskAt(int pos)
+{
+    if (readOnly())
+        return;
+    EditResult r = m_engine->smart(13, size_t(pos), size_t(pos), 0, rust::Str());
+    if (!r.valid)
+        return;
+    m_engine->begin_compound();
+    applyOps(r, true);
+    m_engine->end_compound();
+}
+
+QVariantMap MdEditor::linkAt(int pos) const
+{
+    const LinkHit h = m_engine->link_at(size_t(std::max(0, pos)));
+    QVariantMap m;
+    m[QStringLiteral("found")] = h.found;
+    m[QStringLiteral("wiki")] = h.wiki;
+    m[QStringLiteral("embed")] = h.embed;
+    m[QStringLiteral("start")] = int(h.start);
+    m[QStringLiteral("end")] = int(h.end);
+    m[QStringLiteral("resolved")] = QString::fromUtf8(h.resolved.data(), qsizetype(h.resolved.size()));
+    m[QStringLiteral("target")] = QString::fromUtf8(h.target.data(), qsizetype(h.target.size()));
+    return m;
+}
+
+QVariantList MdEditor::headings() const
+{
+    QVariantList out;
+    for (const HeadingItem &h : m_engine->headings()) {
+        QVariantMap m;
+        m[QStringLiteral("level")] = int(h.level);
+        m[QStringLiteral("line")] = int(h.line);
+        m[QStringLiteral("text")] = QString::fromUtf8(h.text.data(), qsizetype(h.text.size()));
+        m[QStringLiteral("position")] = lineStart(int(h.line));
+        out.append(m);
+    }
+    return out;
+}
+
+int MdEditor::lineStart(int line) const
+{
+    if (!m_doc)
+        return 0;
+    const QTextBlock b = m_doc->findBlockByNumber(line);
+    return b.isValid() ? b.position() : 0;
+}
+
+QVariantMap MdEditor::find(const QString &needle, int from, bool backwards, bool caseSensitive) const
+{
+    QVariantMap m;
+    m[QStringLiteral("start")] = -1;
+    if (needle.isEmpty() || !m_doc)
+        return m;
+    const QString t = fullText();
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    int i = backwards ? t.lastIndexOf(needle, std::max(0, from - 1), cs) : t.indexOf(needle, from, cs);
+    if (i < 0) // wrap around
+        i = backwards ? t.lastIndexOf(needle, -1, cs) : t.indexOf(needle, 0, cs);
+    if (i >= 0) {
+        m[QStringLiteral("start")] = i;
+        m[QStringLiteral("end")] = i + int(needle.size());
+    }
+    return m;
+}
+
+void MdEditor::replaceRange(int start, int end, const QString &text)
+{
+    if (readOnly())
+        return;
+    EditResult r;
+    r.valid = true;
+    EditOp op;
+    op.pos = size_t(start);
+    op.remove = size_t(end - start);
+    for (QChar ch : text)
+        op.insert.push_back(ch.unicode());
+    r.ops.push_back(std::move(op));
+    r.cursor = r.anchor = size_t(start + text.size());
+    applyResult(r);
+}
+
+int MdEditor::replaceAll(const QString &needle, const QString &text, bool caseSensitive)
+{
+    if (needle.isEmpty() || readOnly() || !m_doc)
+        return 0;
+    const QString t = fullText();
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    EditResult r;
+    r.valid = true;
+    int shift = 0, n = 0;
+    for (int i = t.indexOf(needle, 0, cs); i >= 0; i = t.indexOf(needle, i + int(needle.size()), cs)) {
+        EditOp op;
+        op.pos = size_t(i + shift);
+        op.remove = size_t(needle.size());
+        for (QChar ch : text)
+            op.insert.push_back(ch.unicode());
+        r.ops.push_back(std::move(op));
+        shift += int(text.size() - needle.size());
+        ++n;
+    }
+    if (n) {
+        r.cursor = r.anchor = size_t(std::clamp(m_cursor, 0, int(t.size() + shift)));
+        applyResult(r);
+    }
+    return n;
+}
+
+void MdEditor::setPrefs(bool smartLists, bool pairBrackets, bool pairMarkdown, bool indentTabs, int tabSize)
+{
+    m_engine->set_prefs(smartLists, pairBrackets, pairMarkdown, indentTabs, uint32_t(std::max(1, tabSize)));
+}
+
+// ---------------------------------------------------------------- files
+
+bool MdEditor::open(const QString &path)
+{
+    const QByteArray p = path.toUtf8();
+    LoadResult r = m_engine->load(rust::Str(p.constData(), size_t(p.size())));
+    if (!r.ok) {
+        m_error = QString::fromUtf8(r.error.data(), qsizetype(r.error.size()));
+        m_writeError = true;
+        emit dirtyChanged();
+        return false;
+    }
+    m_error.clear();
+    m_writeError = false;
+    if (m_doc) {
+        m_loading = true;
+        m_doc->setPlainText(fromRust(r.text));
+        m_loading = false;
+        // setPlainText turns lone CRs into block breaks; keep the mirror
+        // identical to what the document holds.
+        const QString t = fullText();
+        if (t != fromRust(r.text))
+            m_engine->resync(toSlice(t), false, 0);
+        m_revealLine = m_revealLine2 = -1;
+        m_cursor = m_selStart = m_selEnd = 0;
+        analyzeAndFormat();
+        applyLayoutFormats(true);
+        applyBlockFormats();
+        decorate();
+        emit requestSelection(0, 0);
+    }
+    m_lastDirty = false;
+    watchFile();
+    emit fileChanged();
+    emit dirtyChanged();
+    return true;
+}
+
+void MdEditor::markSaved(const QString &err)
+{
+    m_error = err;
+    m_writeError = !err.isEmpty();
+    m_lastDirty = dirty();
+    emit dirtyChanged();
+    if (!m_writeError)
+        emit saved();
+}
+
+bool MdEditor::save()
+{
+    m_autosaveTimer.stop();
+    if (!hasFile()) {
+        m_error = QStringLiteral("No file name");
+        return false;
+    }
+    m_watcher.blockSignals(true);
+    const rust::String e = m_engine->save();
+    m_watcher.blockSignals(false);
+    markSaved(QString::fromUtf8(e.data(), qsizetype(e.size())));
+    watchFile();
+    return !m_writeError;
+}
+
+bool MdEditor::saveAs(const QString &path)
+{
+    const QByteArray p = path.toUtf8();
+    m_watcher.blockSignals(true);
+    const rust::String e = m_engine->save_as(rust::Str(p.constData(), size_t(p.size())));
+    m_watcher.blockSignals(false);
+    markSaved(QString::fromUtf8(e.data(), qsizetype(e.size())));
+    watchFile();
+    emit fileChanged();
+    return !m_writeError;
+}
+
+void MdEditor::flush()
+{
+    if (hasFile() && dirty() && !readOnly())
+        save();
+}
+
+QString MdEditor::suggestedPath() const
+{
+    const rust::String s = m_engine->untitled_path();
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+void MdEditor::restartAutosave()
+{
+    if (m_autosave && hasFile() && dirty())
+        m_autosaveTimer.start(m_autosaveDelay);
+}
+
+void MdEditor::watchFile()
+{
+    if (!m_watcher.files().isEmpty())
+        m_watcher.removePaths(m_watcher.files());
+    const QString p = filePath();
+    if (!p.isEmpty() && QFileInfo::exists(p))
+        m_watcher.addPath(p);
+}
+
+void MdEditor::onFileChanged()
+{
+    const uint8_t r = m_engine->check_disk();
+    watchFile(); // an atomic replace drops the watch
+    if (r == 1) {
+        const int keep = m_cursor;
+        rust::Vec<uint16_t> t = m_engine->reload_text();
+        m_loading = true;
+        m_doc->setPlainText(fromRust(t));
+        m_loading = false;
+        const QString full = fullText();
+        if (full != fromRust(t))
+            m_engine->resync(toSlice(full), false, 0);
+        m_revealLine = m_revealLine2 = -1;
+        analyzeAndFormat();
+        applyLayoutFormats(true);
+        applyBlockFormats();
+        const int c = std::clamp(keep, 0, m_doc->characterCount() - 1);
+        emit requestSelection(c, c);
+    } else if (r == 2) {
+        emit externalChange(true);
+    } else if (r == 3) {
+        emit externalChange(false);
+    }
+}
+
+void MdEditor::reloadFromDisk()
+{
+    const QString p = filePath();
+    const int keep = m_cursor;
+    open(p);
+    if (m_doc) {
+        const int c = std::clamp(keep, 0, m_doc->characterCount() - 1);
+        emit requestSelection(c, c);
+    }
+}

@@ -1,0 +1,162 @@
+use super::*;
+
+fn segs_of(a: &Analysis, line: usize) -> Vec<(u32, u32, u32)> {
+    let li = &a.lines[line];
+    a.segs[li.seg_start as usize..(li.seg_start + li.seg_count) as usize].iter().map(|s| (s.start, s.len, s.style)).collect()
+}
+
+fn has(a: &Analysis, line: usize, start: u32, len: u32, bits: u32) -> bool {
+    segs_of(a, line).iter().any(|&(s, l, st)| s == start && l == len && st & bits == bits)
+}
+
+#[test]
+fn headings_hide_hashes() {
+    let a = analyze("# Title\n### Sub");
+    assert_eq!(a.lines[0].kind, kind::HEADING);
+    assert_eq!(a.lines[0].level, 1);
+    assert_eq!(a.lines[1].level, 3);
+    assert!(has(&a, 0, 0, 2, style::MARKER | style::COLLAPSE));
+    assert!(has(&a, 1, 0, 4, style::MARKER | style::COLLAPSE));
+    assert_eq!(a.headings[1].text, "Sub");
+}
+
+#[test]
+fn emphasis_markers() {
+    let a = analyze("a **bold** and *it* ~~x~~");
+    assert!(has(&a, 0, 2, 2, style::MARKER | style::COLLAPSE | style::BOLD));
+    assert!(has(&a, 0, 4, 4, style::BOLD));
+    assert!(has(&a, 0, 8, 2, style::MARKER | style::BOLD));
+    assert!(has(&a, 0, 16, 2, style::ITALIC));
+    assert!(has(&a, 0, 20, 2, style::MARKER | style::STRIKE));
+}
+
+#[test]
+fn lists_and_tasks() {
+    let a = analyze("- one\n\t- two\n1. num\n- [ ] todo\n- [x] done");
+    assert_eq!(a.lines[0].list, list::BULLET);
+    assert_eq!(a.lines[0].text_start, 2);
+    assert_eq!(a.lines[1].list_depth, 2);
+    assert_eq!(a.lines[1].marker_start, 1);
+    assert_eq!(a.lines[2].list, list::ORDERED);
+    assert_eq!(a.lines[3].list, list::TASK);
+    assert_eq!(a.lines[3].text_start, 6);
+    assert_eq!(a.lines[4].list, list::TASK_DONE);
+    assert!(has(&a, 4, 6, 4, style::DONE));
+    assert!(has(&a, 0, 0, 1, style::GHOST));
+    assert!(has(&a, 3, 0, 2, style::GHOST | style::COLLAPSE));
+}
+
+#[test]
+fn code_blocks_and_inline_code() {
+    let a = analyze("text `code` x\n```rust\nfn x() {}\n```\n");
+    assert!(has(&a, 0, 5, 1, style::MARKER | style::CODE));
+    assert!(has(&a, 0, 6, 4, style::CODE));
+    assert_eq!(a.lines[1].kind, kind::FENCE);
+    assert_eq!(a.lines[2].kind, kind::CODE);
+    assert_eq!(a.lines[3].kind, kind::FENCE);
+    // No highlight/tag parsing inside code.
+    let b = analyze("```\n#notatag ==no==\n```");
+    assert_eq!(segs_of(&b, 1).len(), 0);
+}
+
+#[test]
+fn obsidian_syntax() {
+    let a = analyze("==hi== #tag #123 [[Note|alias]] %%c%% https://x.org.");
+    let s = segs_of(&a, 0);
+    assert!(has(&a, 0, 0, 2, style::MARKER | style::COLLAPSE | style::HIGHLIGHT));
+    assert!(has(&a, 0, 2, 2, style::HIGHLIGHT));
+    assert!(has(&a, 0, 7, 4, style::TAG));
+    assert!(!s.iter().any(|&(st, _, b)| st == 12 && b & style::TAG != 0), "numeric tag: {s:?}");
+    // [[Note|alias]]: `[[` + `Note|` collapsed, alias shown as link.
+    assert!(has(&a, 0, 17, 2, style::MARKER | style::COLLAPSE));
+    assert!(has(&a, 0, 19, 5, style::URL | style::COLLAPSE));
+    assert!(has(&a, 0, 24, 5, style::LINK | style::WIKILINK));
+    assert!(has(&a, 0, 32, 5, style::COMMENT));
+    assert!(has(&a, 0, 38, 13, style::LINK));
+    assert_eq!(a.links.iter().find(|l| l.wiki).unwrap().target, "Note");
+    assert!(a.links.iter().any(|l| l.target == "https://x.org"));
+}
+
+#[test]
+fn markdown_links() {
+    let a = analyze("see [docs](https://x.org/a) now");
+    assert!(has(&a, 0, 4, 1, style::MARKER | style::COLLAPSE));
+    assert!(has(&a, 0, 5, 4, style::LINK));
+    assert!(has(&a, 0, 9, 1, style::MARKER | style::COLLAPSE));
+    assert!(has(&a, 0, 10, 17, style::URL | style::COLLAPSE));
+    assert_eq!(a.links[0].target, "https://x.org/a");
+}
+
+#[test]
+fn quotes_and_callouts() {
+    let a = analyze("> [!warning] Careful\n> body\n\n> plain quote");
+    assert_eq!(a.lines[0].flags & flag::CALLOUT_HEAD, flag::CALLOUT_HEAD);
+    assert_eq!(a.lines[1].flags & flag::CALLOUT, flag::CALLOUT);
+    assert_eq!(a.lines[0].level, obsidian::callout_index("warning"));
+    assert!(has(&a, 0, 13, 7, style::CALLOUT_TITLE));
+    assert_eq!(a.lines[3].quote, 1);
+    assert_eq!(a.lines[3].flags & flag::CALLOUT, 0);
+    assert!(has(&a, 3, 0, 2, style::MARKER | style::COLLAPSE));
+}
+
+#[test]
+fn frontmatter_hr_table() {
+    let a = analyze("---\ntitle: x\n---\n\ntext\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    assert_eq!(a.lines[0].kind, kind::FM_FENCE);
+    assert_eq!(a.lines[1].kind, kind::FM);
+    assert_eq!(a.lines[2].kind, kind::FM_FENCE);
+    assert_eq!(a.lines[6].kind, kind::HR);
+    assert_eq!(a.lines[8].kind, kind::TABLE);
+    assert_eq!(a.lines[9].kind, kind::TABLE_DELIM);
+    assert!(has(&a, 8, 0, 1, style::MARKER));
+}
+
+#[test]
+fn utf16_offsets() {
+    // 😀 is 2 UTF-16 units, é is 1; offsets must be UTF-16.
+    let a = analyze("😀 é **b**\n中文 *i*");
+    assert!(has(&a, 0, 5, 2, style::MARKER | style::BOLD));
+    assert_eq!(a.lines[0].len, 10);
+    assert_eq!(a.lines[1].start, 11);
+    assert!(has(&a, 1, 3, 1, style::MARKER | style::ITALIC));
+}
+
+#[test]
+fn hash_is_position_independent() {
+    let a = analyze("x\n**b**");
+    let b = analyze("longer first line\n**b**");
+    assert_eq!(a.lines[1].hash, b.lines[1].hash);
+    assert_ne!(a.lines[0].hash, b.lines[0].hash);
+}
+
+#[test]
+fn counts_words() {
+    assert_eq!(count_words("hello world\nfoo"), (3, 14));
+    assert_eq!(count_words("中文"), (2, 2));
+}
+
+#[test]
+fn large_document_is_fast() {
+    let chunk = "# Heading\n\nSome **bold** and *italic* text with a [[link]] and `code`.\n- item one\n- [ ] task\n> quote\n\n```\ncode block\n```\n\n";
+    let text = chunk.repeat(1_000_000 / chunk.len());
+    let t = std::time::Instant::now();
+    let a = analyze(&text);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("analyze 1 MB: {ms:.1} ms, {} lines, {} segs", a.lines.len(), a.segs.len());
+    assert!(a.lines.len() > 50_000);
+}
+
+
+
+#[test]
+fn bare_dash_is_not_a_bullet_until_space() {
+    let a = analyze("-");
+    assert_eq!(a.lines[0].list, list::NONE);
+    assert!(segs_of(&a, 0).is_empty());
+    let b = analyze("- ");
+    assert_eq!(b.lines[0].list, list::BULLET);
+    let c = analyze("- a\n-");
+    assert_eq!(c.lines[1].list, list::NONE);
+    let d = analyze("1.");
+    assert_eq!(d.lines[0].list, list::NONE);
+}
