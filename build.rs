@@ -13,6 +13,8 @@ fn main() {
         "qml/Dialogs.qml",
         "qml/SelfTest.qml",
     ]))
+    // Window icon for runs that are not installed (the theme icon wins when present).
+    .qrc_resources(["assets/icons/varbdawn.svg"])
     .qt_module("Gui")
     .qt_module("Quick")
     .files(["src/bridge/app.rs", "src/bridge/settings.rs", "src/bridge/ffi.rs"])

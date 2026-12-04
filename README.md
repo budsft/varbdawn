@@ -66,7 +66,7 @@ cargo build --release
 ./target/release/varbdawn notes/today.md
 ```
 
-Package and install: `cd packaging && makepkg -si`. That installs the binary and `varbdawn.desktop`, so Dolphin offers varbdawn under "Open With" for `.md` files. To make it the default:
+Package and install: `cd packaging && makepkg -si`. That installs the binary, `varbdawn.desktop` and the app icon (hicolor theme, from `assets/icons/`), so Dolphin offers varbdawn under "Open With" for `.md` files. To make it the default:
 
 ```sh
 xdg-mime default varbdawn.desktop text/markdown

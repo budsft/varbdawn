@@ -6,8 +6,8 @@ pkgdesc="Lightweight, Obsidian-compatible markdown editor (Rust + Qt Quick)"
 arch=('x86_64')
 url="https://github.com/budsft/varbdawn"
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'kirigami' 'qqc2-desktop-style')
-makedepends=('rust' 'cargo')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' 'qqc2-desktop-style')
+makedepends=('rust' 'cargo' 'librsvg')
 provides=('varbdawn')
 conflicts=('varbdawn')
 # makepkg's LTO turns the cxx C++ objects into GCC IR the rustc link can't use.
@@ -16,11 +16,23 @@ options=('!lto' '!debug')
 build() {
     cd "$startdir/.."
     cargo build --release --locked
+    # Fixed-size icons: a simplified drawing below 48 px, the full one above.
+    mkdir -p target/icons
+    for size in 16 22 24 32; do
+        rsvg-convert -w $size -h $size assets/icons/varbdawn-small.svg -o target/icons/$size.png
+    done
+    for size in 48 64 128 256 512; do
+        rsvg-convert -w $size -h $size assets/icons/varbdawn.svg -o target/icons/$size.png
+    done
 }
 
 package() {
     cd "$startdir/.."
     install -Dm755 target/release/varbdawn "$pkgdir/usr/bin/varbdawn"
     install -Dm644 packaging/varbdawn.desktop "$pkgdir/usr/share/applications/varbdawn.desktop"
+    install -Dm644 assets/icons/varbdawn.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/varbdawn.svg"
+    for size in 16 22 24 32 48 64 128 256 512; do
+        install -Dm644 target/icons/$size.png "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/varbdawn.png"
+    done
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

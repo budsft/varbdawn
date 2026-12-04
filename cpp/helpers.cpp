@@ -2,6 +2,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QIcon>
 #include <QtQuick/QQuickWindow>
 
 void app_prepare()
@@ -18,4 +19,7 @@ void app_setup()
     QCoreApplication::setOrganizationName(QStringLiteral("varbdawn"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("varbdawn"));
     QGuiApplication::setDesktopFileName(QStringLiteral("varbdawn"));
+    // The installed hicolor icon, or the copy built into the binary.
+    QGuiApplication::setWindowIcon(QIcon::fromTheme(
+        QStringLiteral("varbdawn"), QIcon(QStringLiteral(":/qt/qml/Varbdawn/assets/icons/varbdawn.svg"))));
 }
