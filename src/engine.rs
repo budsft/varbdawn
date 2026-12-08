@@ -1,10 +1,11 @@
 //! Per-window editor state behind the C++ `MdEditor`: text mirror + undo,
 //! markdown analysis, smart edits and the file on disk.
 
-use crate::bridge::ffi::{EditOp, EditResult, HeadingItem, LineInfo, LinkHit, LoadResult, Seg};
+use crate::bridge::ffi::{EditOp, EditResult, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
 use crate::doc::{self, FileState};
 use crate::edit::{self, Edit, Prefs};
-use crate::md::{self, Analysis};
+use crate::link;
+use crate::md::{self, Analysis, LinkRef};
 use crate::text::{Op, TextModel};
 use crate::vault;
 use std::path::{Path, PathBuf};
@@ -93,18 +94,72 @@ impl Engine {
         self.analysis.headings.iter().map(|h| HeadingItem { level: h.level, line: h.line, text: h.text.clone() }).collect()
     }
 
-    pub fn link_at(&self, pos: usize) -> LinkHit {
+    fn link_ref(&self, pos: usize) -> Option<&LinkRef> {
         let pos = pos as u32;
         let links = &self.analysis.links;
         let i = links.partition_point(|l| l.start <= pos);
-        let Some(l) = links[..i].iter().rev().find(|l| pos >= l.start && pos < l.end.max(l.start + 1)) else {
+        links[..i].iter().rev().find(|l| pos >= l.start && pos < l.end.max(l.start + 1))
+    }
+
+    fn link_parts(&self, l: &LinkRef) -> Option<link::Parts> {
+        link::parse(&String::from_utf16_lossy(self.text.text().get(l.start as usize..l.end as usize)?))
+    }
+
+    /// What the link at `pos` says. Unlike `link_at` this doesn't look for
+    /// files, so it is cheap enough for hovering.
+    pub fn link_info(&self, pos: usize) -> LinkInfo {
+        let Some(l) = self.link_ref(pos) else { return LinkInfo::default() };
+        let base = LinkInfo { found: true, start: l.start as usize, end: l.end as usize, wiki: l.wiki, ..Default::default() };
+        match self.link_parts(l) {
+            Some(p) => LinkInfo { editable: true, plain: matches!(p.form, link::Form::Auto | link::Form::Bare), text: p.text, target: p.target, ..base },
+            None => base,
+        }
+    }
+
+    /// Source of the link at `pos` with another text and address.
+    pub fn link_source(&self, pos: usize, text: &str, target: &str) -> String {
+        let Some(p) = self.link_ref(pos).and_then(|l| self.link_parts(l)) else { return String::new() };
+        let target = if p.form == link::Form::Wiki || target.trim() == p.target { target.to_string() } else { self.complete_address(target) };
+        link::rebuild(&p, text, &target)
+    }
+
+    pub fn new_link_source(&self, text: &str, target: &str) -> String {
+        link::create(text, &self.complete_address(target))
+    }
+
+    /// `example.com` → `https://example.com`, unless there is such a file.
+    fn complete_address(&self, target: &str) -> String {
+        let t = target.trim();
+        if !vault::resolve_dest(self.file.as_ref().map(|f| f.path.as_path()), t).is_empty() {
+            return t.to_string();
+        }
+        link::web_address(t).unwrap_or_else(|| t.to_string())
+    }
+
+    pub fn footnote_at(&self, pos: usize) -> FootnoteHit {
+        let notes = &self.analysis.footnotes;
+        let i = notes.partition_point(|f| f.start as usize <= pos);
+        let Some(f) = notes[..i].last().filter(|f| pos < f.end as usize) else { return FootnoteHit::default() };
+        let hit = FootnoteHit { found: true, def: f.def.is_some(), start: f.start as usize, end: f.end as usize, target: -1, text: String::new() };
+        // From a reference to its definition, and from there to the first reference.
+        match notes.iter().find(|o| o.label == f.label && o.def.is_some() != f.def.is_some()) {
+            Some(o) => match &o.def {
+                Some((text, at)) => FootnoteHit { target: *at as i32, text: text.clone(), ..hit },
+                None => FootnoteHit { target: o.end as i32, ..hit },
+            },
+            None => hit,
+        }
+    }
+
+    pub fn link_at(&self, pos: usize) -> LinkHit {
+        let Some(l) = self.link_ref(pos) else {
             return LinkHit::default();
         };
         let note = self.file.as_ref().map(|f| f.path.as_path());
         let resolved = if l.wiki {
             note.and_then(|n| vault::resolve(n, &l.target)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
         } else {
-            vault::resolve_dest(note, &l.target)
+            Some(vault::resolve_dest(note, &l.target)).filter(|r| !r.is_empty()).or_else(|| link::web_address(&l.target)).unwrap_or_default()
         };
         LinkHit { found: true, wiki: l.wiki, embed: l.embed, start: l.start as usize, end: l.end as usize, resolved, target: l.target.clone() }
     }

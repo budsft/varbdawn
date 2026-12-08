@@ -311,7 +311,7 @@ Item {
                             model: [
                                 "Ctrl+/ or F1", "Insert markup (the full list)",
                                 "Ctrl+B / Ctrl+I", "Bold / italic",
-                                "Ctrl+K", "Insert link",
+                                "Ctrl+K", "Insert link, or edit the one at the cursor",
                                 "Ctrl+L", "Cycle checklist item",
                                 "Ctrl+Enter", "Toggle checkbox",
                                 "Tab / Shift+Tab", "Indent / outdent list item",
@@ -325,7 +325,10 @@ Item {
                                 "Ctrl+,", "Settings",
                                 "F11", "Fullscreen",
                                 "Ctrl+W / Ctrl+Q", "Close window / quit",
-                                "Click link", "Open (Ctrl+click in Source mode)"
+                                "Right-click / Shift+F10", "Edit menu",
+                                "Click link", "Open (Ctrl+click in Source mode)",
+                                "Ctrl+click link", "Show its source",
+                                "Ctrl+click footnote", "Go to it and back"
                             ]
                             QQC2.Label {
                                 required property string modelData

@@ -8,6 +8,7 @@ Rectangle {
     required property Theme theme
     required property bool wanted
     property bool rightSide: false
+    readonly property alias hovered: hover.hovered
     readonly property bool open: wanted || hover.hovered || linger.running
     readonly property real maxHeight: parent.height - 112
 

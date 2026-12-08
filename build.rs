@@ -16,6 +16,10 @@ fn main() {
         "qml/ToolPane.qml",
         "qml/MarkupList.qml",
         "qml/Toast.qml",
+        "qml/PanelButton.qml",
+        "qml/HoverCard.qml",
+        "qml/LinkCard.qml",
+        "qml/EditMenu.qml",
         "qml/SelfTest.qml",
     ]))
     // Window icon for runs that are not installed (the theme icon wins when present).

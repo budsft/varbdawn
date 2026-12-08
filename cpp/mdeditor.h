@@ -34,9 +34,9 @@ class MdEditor : public QObject
     Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition NOTIFY cursorPositionChanged)
     Q_PROPERTY(int selectionStart READ selectionStart WRITE setSelectionStart NOTIFY selectionChanged)
     Q_PROPERTY(int selectionEnd READ selectionEnd WRITE setSelectionEnd NOTIFY selectionChanged)
-    /// The mouse button is down in the text. Markup is shown and hidden only
-    /// after the release, so text never shifts under the pointer.
-    Q_PROPERTY(bool pointerDown READ pointerDown WRITE setPointerDown NOTIFY pointerDownChanged)
+    /// Don't show or hide markup for now: the mouse button is down in the
+    /// text, or a menu refers to it, and it must not shift meanwhile.
+    Q_PROPERTY(bool holdReveal READ holdReveal WRITE setHoldReveal NOTIFY holdRevealChanged)
     /// 0 = Live Preview, 1 = Source, 2 = Reading.
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(QVariantMap theme READ theme WRITE setTheme NOTIFY themeChanged)
@@ -77,8 +77,8 @@ public:
     void setSelectionStart(int p);
     int selectionEnd() const { return m_selEnd; }
     void setSelectionEnd(int p);
-    bool pointerDown() const { return m_pointerDown; }
-    void setPointerDown(bool down);
+    bool holdReveal() const { return m_holdReveal; }
+    void setHoldReveal(bool hold);
     int mode() const { return m_mode; }
     void setMode(int m);
     QVariantMap theme() const { return m_theme; }
@@ -134,6 +134,21 @@ public:
     Q_INVOKABLE void flushLayout();
     /// {found, wiki, embed, start, end, resolved, target}
     Q_INVOKABLE QVariantMap linkAt(int pos) const;
+    /// The link at `pos` as written, without looking for its target:
+    /// {found, start, end, wiki, editable, plain, text, target}
+    Q_INVOKABLE QVariantMap linkInfo(int pos) const;
+    /// Change the link at `pos`; the cursor stays where it was.
+    Q_INVOKABLE void setLink(int pos, const QString &text, const QString &target);
+    /// Replace the link at `pos` by its text.
+    Q_INVOKABLE void removeLink(int pos);
+    /// Replace [start, end) by a link.
+    Q_INVOKABLE void addLink(int start, int end, const QString &text, const QString &target);
+    /// Footnote reference or definition label at `pos`:
+    /// {found, def, start, end, target, text}
+    Q_INVOKABLE QVariantMap footnoteAt(int pos) const;
+    Q_INVOKABLE void copyText(const QString &text) const;
+    /// The clipboard's text if it is a web address, else "".
+    Q_INVOKABLE QString clipboardUrl() const;
     /// [{level, line, text, position}]
     Q_INVOKABLE QVariantList headings() const;
     /// Document position of the start of `line`.
@@ -158,7 +173,7 @@ signals:
     void cursorPositionChanged();
     void selectionChanged();
     void modeChanged();
-    void pointerDownChanged();
+    void holdRevealChanged();
     void themeChanged();
     void viewportChanged();
     void autosaveChanged();
@@ -194,6 +209,9 @@ private:
     void updateReveal();
     void applyResult(const EditResult &r);
     void applyOps(const EditResult &r, bool record);
+    /// Replace a range without moving the cursor out of its place, and keep
+    /// the result displayed as rendered.
+    void replaceQuietly(int start, int end, const QString &text);
     void rebuildFormats();
     /// Reformat everything if the theme changed since the last time.
     void applyTheme();
@@ -228,7 +246,8 @@ private:
 
     // What the displayed markup reflects: the cursor and selection as of the
     // last updateReveal(), and the lines they cover.
-    bool m_pointerDown = false;
+    bool m_holdReveal = false;
+    int m_quietPos = -1; // no markup is shown while the cursor rests here
     int m_revealCursor = 0;
     int m_revealA = 0;
     int m_revealB = 0;

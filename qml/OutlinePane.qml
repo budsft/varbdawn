@@ -8,6 +8,7 @@ Item {
     required property MdEditor md
     required property var win
     required property Theme theme
+    readonly property alias hovered: pane.hovered
     required property TextEdit edit
     required property Flickable flick
 
@@ -16,10 +17,6 @@ Item {
     readonly property int minLevel: headings.reduce((m, h) => Math.min(m, h.level), 6)
     readonly property var recent: Array.from(Settings.recent).filter(p => p !== md.filePath).slice(0, 5)
 
-    /// A heading without its inline markup.
-    function plain(t) {
-        return t.replace(/!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*+|==|~~|`/g, "");
-    }
     function refresh() {
         headings = md.headings();
         track();
@@ -115,7 +112,7 @@ Item {
                     Entry {
                         required property var modelData
                         required property int index
-                        text: root.plain(modelData.text) || "Untitled"
+                        text: root.win.plainText(modelData.text) || "Untitled"
                         indent: (modelData.level - root.minLevel) * 12
                         textColor: index === root.current ? root.theme.textAccent : modelData.level === root.minLevel ? root.theme.text : root.theme.muted
                         weight: index === root.current ? Font.DemiBold : Font.Normal

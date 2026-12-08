@@ -10,6 +10,7 @@ Item {
     required property MdEditor md
     required property var win
     required property Theme theme
+    readonly property alias hovered: pane.hovered
     property Item hoveredButton: null
 
     component Tool: Rectangle {

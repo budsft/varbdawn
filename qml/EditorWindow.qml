@@ -83,6 +83,10 @@ Window {
         edit.forceActiveFocus();
         md.insertMarkup(kind, arg || "");
     }
+    /// Text without its inline markup (outline, footnote popup).
+    function plainText(t) {
+        return t.replace(/!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*+|==|~~|`/g, "");
+    }
     function focusEditor() { edit.forceActiveFocus() }
     function toast(text) {
         lazy(toastLoader, "Toast.qml", { theme: theme }).show(text);
@@ -99,13 +103,13 @@ Window {
             const before = edit.positionToRectangle(pos);
             const rel = (flick.contentY + at - edit.y - before.y) / Math.max(1, before.height);
             const atTop = flick.contentY <= 0;
-            flick.zooming = true;
+            flick.pinned = true;
             win.zoom = z;
             md.flushLayout();
             const after = edit.positionToRectangle(pos);
             const top = edit.y + after.y + rel * after.height - at;
             flick.contentY = atTop ? 0 : Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), top));
-            flick.zooming = false;
+            flick.pinned = false;
             Settings.zoom = z;
             if (!App.selftest)
                 zoomSave.restart();
@@ -142,21 +146,119 @@ Window {
         else
             saveAs();
     }
+    // ---- links and footnotes
+    readonly property bool contextOpen: contextLoader.item !== null && contextLoader.item.open
+    readonly property bool markupOpen: markupLoader.item !== null && markupLoader.item.opened
+    readonly property bool linkCardOpen: linkLoader.item !== null && linkLoader.item.opened
+
+    /// The footnote or link drawn at a point of the text: linkInfo() or
+    /// footnoteAt() with `kind`, or null.
+    function hitAt(x, y) {
+        const pos = edit.positionAt(x, y);
+        for (const p of [pos, pos - 1]) {
+            if (p < 0)
+                continue;
+            for (const kind of ["footnote", "link"]) {
+                const h = kind === "link" ? md.linkInfo(p) : md.footnoteAt(p);
+                if (!h.found)
+                    continue;
+                // positionAt() finds the nearest text, however far away.
+                const a = edit.positionToRectangle(h.start), b = edit.positionToRectangle(h.end), slack = kind === "link" ? 1 : 4;
+                if (y < a.y || y > b.y + b.height || (y < a.y + a.height && x < a.x - slack) || (y > b.y && x > b.x + slack))
+                    continue;
+                h.kind = kind;
+                return h;
+            }
+        }
+        return null;
+    }
+    /// Whether the cursor is in it, so its source is showing.
+    function isRevealed(hit, cursor) {
+        return md.mode === 0 && cursor >= hit.start && cursor <= hit.end;
+    }
     function followLink(pos) {
         const l = md.linkAt(pos);
         if (!l.found)
             return false;
-        if (l.wiki || (l.resolved !== "" && !l.resolved.includes("://"))) {
-            if (l.resolved === "")
-                return false;
+        if (l.resolved === "") {
+            if (l.target !== "")
+                toast("Not found: " + l.target);
+            return false;
+        }
+        if (l.resolved.startsWith("/")) {
             if (/\.(md|markdown)$/i.test(l.resolved))
                 App.requestOpen(l.resolved);
             else
                 Qt.openUrlExternally("file://" + l.resolved);
+        } else if (App.selftest) {
+            App.log("     would open " + l.resolved);
         } else {
-            Qt.openUrlExternally(l.resolved !== "" ? l.resolved : l.target);
+            Qt.openUrlExternally(l.resolved);
         }
         return true;
+    }
+    function goToFootnote(hit) {
+        if (hit.target >= 0)
+            reveal(hit.target);
+        else
+            toast(hit.def ? "Nothing refers to this footnote" : "This footnote has no text yet");
+    }
+    /// Put the cursor at `pos`, scrolling only if it isn't well in view.
+    function reveal(pos) {
+        const y = edit.y + edit.positionToRectangle(pos).y - flick.contentY;
+        if (y < 24 || y > flick.height - 80) {
+            goTo(pos);
+            flick.contentY = Math.max(0, flick.contentY - flick.height / 3);
+        } else {
+            edit.forceActiveFocus();
+            edit.cursorPosition = pos;
+        }
+    }
+    /// Run `f`, which changes text or cursor, without scrolling.
+    function pinned(f) {
+        const y = flick.contentY;
+        flick.pinned = true;
+        f();
+        md.flushLayout();
+        flick.contentY = y;
+        flick.pinned = false;
+    }
+    function editLink(info) {
+        hideHover();
+        lazy(linkLoader, "LinkCard.qml", { md: md, win: win, theme: theme, editor: edit }).edit(info);
+    }
+    /// Link the range [start, end); asks for the address.
+    function newLink(start, end) {
+        lazy(linkLoader, "LinkCard.qml", { md: md, win: win, theme: theme, editor: edit }).create(start, end);
+    }
+    /// The right-click menu, for a point in scene coordinates.
+    function openContext(sx, sy) {
+        hideHover();
+        lazy(contextLoader, "EditMenu.qml", { md: md, win: win, edit: edit }).openAt(sx, sy);
+    }
+
+    // Resting the pointer on a footnote or link shows its text or address.
+    // While the pointer moves this only restarts a timer; nothing is looked
+    // up before it rests, and nothing runs when it is still.
+    Timer { id: hoverRest; interval: 350; onTriggered: win.showHover() }
+    function hideHover() {
+        hoverRest.stop();
+        if (hoverLoader.item)
+            hoverLoader.item.hide();
+    }
+    function showHover() {
+        const busy = l => l.item !== null && l.item.opened;
+        const onPane = l => l.item !== null && l.item.hovered;
+        if (!hover.hovered || typing || md.holdReveal || busy(markupLoader) || busy(settingsLoader) || onPane(outlineLoader) || onPane(toolsLoader)
+            || (menuLoader.item !== null && menuLoader.item.menuOpen) || (hoverLoader.item && hoverLoader.item.hovered))
+            return;
+        const p = edit.mapFromItem(null, px, py);
+        const hit = hitAt(p.x, p.y);
+        const useful = hit && (hit.kind === "footnote" ? !hit.def : md.mode !== 1 && hit.target !== "" && !isRevealed(hit, edit.cursorPosition));
+        if (useful)
+            lazy(hoverLoader, "HoverCard.qml", { md: md, win: win, theme: theme, edit: edit }).show(hit);
+        else if (hoverLoader.item)
+            hoverLoader.item.hide();
     }
 
     onActiveChanged: if (!active && Settings.autosave) md.flush()
@@ -204,7 +306,7 @@ Window {
             } else if (App.screenshot !== "") {
                 shotTimer.start();
             } else if (App.selftest) {
-                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader });
+                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader });
             }
         }
     }
@@ -233,6 +335,13 @@ Window {
     Shortcut { sequences: ["Ctrl+/", "F1"]; onActivated: win.openMarkup() }
     Shortcut { sequence: "Escape"; enabled: win.fullscreen; onActivated: win.toggleFullscreen() }
     Shortcut { sequence: "Menu"; onActivated: win.openMenu() }
+    Shortcut {
+        sequence: "Shift+F10"
+        onActivated: {
+            const r = edit.positionToRectangle(edit.cursorPosition), p = edit.mapToItem(null, r.x, r.y + r.height / 2);
+            win.openContext(p.x, p.y);
+        }
+    }
 
     // ---- frame
     Rectangle {
@@ -260,7 +369,8 @@ Window {
         readonly property real bottomPad: Math.max(64, height * 0.4)
         readonly property real sidePad: Math.max(32, win.radius + 16)
 
-        property bool zooming: false
+        /// Keep the scroll position whatever the cursor does.
+        property bool pinned: false
 
         // Ctrl + wheel zooms around the pointer.
         WheelHandler {
@@ -278,9 +388,17 @@ Window {
             }
         }
 
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: win.openContext(point.scenePosition.x, point.scenePosition.y)
+        }
+        onContentYChanged: win.hideHover()
+
         // Beside and below the text: a click goes to the nearest text (and so
         // leaves the markup the cursor was in); dragging selects.
         MouseArea {
+            id: margins
+            property bool selecting: false
             width: flick.width
             height: Math.max(flick.contentHeight, flick.height)
             enabled: md.mode !== 2
@@ -292,16 +410,16 @@ Window {
             onPressed: (m) => {
                 edit.forceActiveFocus();
                 from = m.modifiers & Qt.ShiftModifier ? (edit.cursorPosition === edit.selectionStart ? edit.selectionEnd : edit.selectionStart) : posAt(m);
-                md.pointerDown = true;
+                selecting = true;
                 edit.select(from, posAt(m));
             }
             onPositionChanged: (m) => edit.select(from, posAt(m))
-            onReleased: md.pointerDown = false
-            onCanceled: md.pointerDown = false
+            onReleased: selecting = false
+            onCanceled: selecting = false
         }
 
         function ensureVisible(r) {
-            if (zooming || height <= 0) // not laid out yet
+            if (pinned || height <= 0) // not laid out yet
                 return;
             const top = edit.y + r.y, bottom = top + r.height;
             if (top < contentY + 8)
@@ -330,6 +448,16 @@ Window {
             onCursorRectangleChanged: flick.ensureVisible(cursorRectangle)
             Keys.onPressed: (e) => {
                 win.typing = true;
+                win.hideHover();
+                // Ctrl+K in a link edits it.
+                if (e.key === Qt.Key_K && e.modifiers === Qt.ControlModifier && md.mode !== 2 && !md.readOnly && edit.selectedText === "") {
+                    const at = [edit.cursorPosition, edit.cursorPosition - 1].map(p => p < 0 ? { editable: false } : md.linkInfo(p)).find(l => l.editable);
+                    if (at) {
+                        win.editLink(at);
+                        e.accepted = true;
+                        return;
+                    }
+                }
                 if (md.key(e.key, e.modifiers, e.text))
                     e.accepted = true;
             }
@@ -346,6 +474,7 @@ Window {
                 viewportTop: flick.contentY - edit.y
                 viewportHeight: flick.height
                 textWidth: edit.width
+                holdReveal: press.active || margins.selecting || win.contextOpen || win.linkCardOpen
                 autosave: Settings.autosave
                 autosaveDelay: Settings.autosaveDelayMs
                 onRequestSelection: (anchor, cursor) => {
@@ -372,22 +501,43 @@ Window {
                 textWidth: edit.width
             }
 
-            // Passive: only tells the editor that the button is down.
+            // Passive; sees the press before the TextEdit moves the cursor.
             PointHandler {
                 id: press
+                property int anchor: 0
+                property int cursor: 0
                 acceptedButtons: Qt.LeftButton
-                onActiveChanged: md.pointerDown = active
+                onActiveChanged: {
+                    if (!active)
+                        return;
+                    win.hideHover();
+                    cursor = edit.cursorPosition;
+                    anchor = edit.selectionStart === cursor ? edit.selectionEnd : edit.selectionStart;
+                }
             }
 
-            // Click a link in Live Preview / Reading, Ctrl+click in Source.
+            // Live Preview: a click opens a link, Ctrl+click shows its source;
+            // Ctrl+click goes to a footnote and back. Reading view: a click
+            // does either. Source mode: Ctrl+click does.
             TapHandler {
                 acceptedButtons: Qt.LeftButton
-                onTapped: (point) => {
-                    const ctrl = point.modifiers & Qt.ControlModifier;
-                    if (md.mode === 1 && !ctrl)
+                onTapped: (tap) => { // `tap` has no modifiers; the handler's `point` does
+                    if (tapCount > 1)
                         return;
-                    const pos = edit.positionAt(point.position.x, point.position.y);
-                    win.followLink(pos);
+                    const ctrl = (point.modifiers & Qt.ControlModifier) !== 0;
+                    const hit = win.hitAt(tap.position.x, tap.position.y);
+                    if (!hit)
+                        return;
+                    if (hit.kind === "footnote") {
+                        if (ctrl || md.mode === 2)
+                            win.goToFootnote(hit);
+                    } else if (md.mode === 2 || ctrl === (md.mode === 1)) {
+                        // Where the source is showing, a click just edits it.
+                        if (win.isRevealed(hit, press.cursor) || !win.followLink(hit.start))
+                            return;
+                        // Opening a link leaves the cursor where it was.
+                        win.pinned(() => edit.select(press.anchor, press.cursor));
+                    }
                 }
             }
         }
@@ -396,7 +546,18 @@ Window {
     // ---- pointer-near-edge chrome
     HoverHandler {
         id: hover
-        onPointChanged: win.typing = false
+        property point last
+        onPointChanged: {
+            // Qt repeats the position after every repaint (cursor blink, …).
+            if (point.position === last)
+                return;
+            last = point.position;
+            win.typing = false;
+            hoverRest.restart();
+            if (hoverLoader.item)
+                hoverLoader.item.pointerAt(point.position.x, point.position.y);
+        }
+        onHoveredChanged: if (!hovered) hoverRest.stop()
     }
     readonly property real px: hover.point.position.x
     readonly property real py: hover.point.position.y
@@ -406,7 +567,7 @@ Window {
     // The side panes open from the empty space beside the text; never while
     // selecting, and not from the corners, which have their own buttons.
     readonly property real sideZone: Math.max(24, Math.min(80, edit.x - 8))
-    readonly property bool sideActive: hover.hovered && !typing && !md.pointerDown && py > 72 && py < height - 72
+    readonly property bool sideActive: hover.hovered && !typing && !md.holdReveal && py > 72 && py < height - 72
     readonly property bool nearLeft: forceChrome || sideActive && px < sideZone
     readonly property bool nearRight: forceChrome || sideActive && px > width - sideZone
     onNearLeftChanged: if (nearLeft) lazy(outlineLoader, "OutlinePane.qml", { md: md, win: win, theme: theme, edit: edit, flick: flick })
@@ -589,6 +750,9 @@ Window {
     // ---- lazily loaded parts
     Loader { id: outlineLoader; anchors.fill: parent }
     Loader { id: toolsLoader; anchors.fill: parent }
+    Loader { id: hoverLoader; anchors.fill: parent; z: 7 }
+    Loader { id: linkLoader; anchors.fill: parent; z: 8 }
+    Loader { id: contextLoader; anchors.fill: parent }
     Loader { id: toastLoader; anchors.fill: parent; z: 9 }
     Loader { id: markupLoader; anchors.fill: parent; z: 10 }
     Loader { id: menuLoader }

@@ -68,6 +68,35 @@ pub mod ffi {
         target: String,
     }
 
+    /// The link at a position, as written.
+    #[derive(Clone, Debug, Default)]
+    struct LinkInfo {
+        found: bool,
+        start: usize,
+        end: usize,
+        wiki: bool,
+        /// Has its address in it (not `[text][ref]`).
+        editable: bool,
+        /// Just an address without a text of its own.
+        plain: bool,
+        text: String,
+        target: String,
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct FootnoteHit {
+        found: bool,
+        /// The label of a definition, not a reference.
+        def: bool,
+        start: usize,
+        end: usize,
+        /// The other end: the definition's text or the first reference (-1 =
+        /// there is none).
+        target: i32,
+        /// The footnote's text (for a reference).
+        text: String,
+    }
+
     #[derive(Clone, Debug, Default)]
     struct HeadingItem {
         level: u8,
@@ -95,6 +124,10 @@ pub mod ffi {
         fn chars(self: &Engine) -> u32;
         fn headings(self: &Engine) -> Vec<HeadingItem>;
         fn link_at(self: &Engine, pos: usize) -> LinkHit;
+        fn link_info(self: &Engine, pos: usize) -> LinkInfo;
+        fn link_source(self: &Engine, pos: usize, text: &str, target: &str) -> String;
+        fn new_link_source(self: &Engine, text: &str, target: &str) -> String;
+        fn footnote_at(self: &Engine, pos: usize) -> FootnoteHit;
         fn embed_path(self: &Engine, target: &str) -> String;
 
         // ---- undo

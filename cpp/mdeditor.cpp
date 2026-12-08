@@ -170,14 +170,15 @@ void MdEditor::setSelectionEnd(int p)
     updateReveal();
 }
 
-void MdEditor::setPointerDown(bool down)
+void MdEditor::setHoldReveal(bool hold)
 {
-    if (m_pointerDown == down)
+    if (m_holdReveal == hold)
         return;
-    m_pointerDown = down;
-    emit pointerDownChanged();
-    // Queued: the TextEdit handles the release (final cursor) first.
-    if (!down)
+    m_holdReveal = hold;
+    emit holdRevealChanged();
+    if (hold)
+        m_quietPos = -1;
+    else // queued: the TextEdit handles the release (final cursor) first
         QMetaObject::invokeMethod(this, &MdEditor::updateReveal, Qt::QueuedConnection);
 }
 
@@ -327,6 +328,7 @@ void MdEditor::onContentsChange(int pos, int removed, int added)
 {
     if (m_formatting || m_loading || !m_doc)
         return;
+    m_quietPos = -1;
     const int docLen = m_doc->characterCount() - 1;
     const int mirrorLen = int(m_engine->text_len());
     bool ok = false;
@@ -652,7 +654,7 @@ bool MdEditor::applyLayoutFormats(bool force)
 
 void MdEditor::updateReveal()
 {
-    if (m_pointerDown || !m_doc || m_engine->lines().size() != size_t(m_doc->blockCount()))
+    if (m_holdReveal || !m_doc || m_engine->lines().size() != size_t(m_doc->blockCount()))
         return;
     // The TextEdit reports cursor and selection one after the other; wait
     // until they agree.
@@ -684,6 +686,10 @@ void MdEditor::updateReveal()
     m_revealB = m_selEnd;
     m_revealLine = la;
     m_revealLine2 = lb;
+    if (m_quietPos >= 0 && m_cursor == m_quietPos && m_selStart == m_selEnd)
+        m_revealLine = m_revealLine2 = -1;
+    else
+        m_quietPos = -1;
     if (applyLayoutFormats(false))
         scheduleDecorations();
 }
@@ -1174,6 +1180,99 @@ QVariantMap MdEditor::linkAt(int pos) const
     m[QStringLiteral("resolved")] = QString::fromUtf8(h.resolved.data(), qsizetype(h.resolved.size()));
     m[QStringLiteral("target")] = QString::fromUtf8(h.target.data(), qsizetype(h.target.size()));
     return m;
+}
+
+QVariantMap MdEditor::linkInfo(int pos) const
+{
+    const LinkInfo l = m_engine->link_info(size_t(std::max(0, pos)));
+    return {
+        {QStringLiteral("found"), l.found},
+        {QStringLiteral("start"), int(l.start)},
+        {QStringLiteral("end"), int(l.end)},
+        {QStringLiteral("wiki"), l.wiki},
+        {QStringLiteral("editable"), l.editable},
+        {QStringLiteral("plain"), l.plain},
+        {QStringLiteral("text"), QString::fromUtf8(l.text.data(), qsizetype(l.text.size()))},
+        {QStringLiteral("target"), QString::fromUtf8(l.target.data(), qsizetype(l.target.size()))},
+    };
+}
+
+void MdEditor::replaceQuietly(int start, int end, const QString &text)
+{
+    if (readOnly() || !m_doc)
+        return;
+    const int newEnd = start + int(text.size());
+    auto moved = [&](int p) { return p >= end ? p + newEnd - end : p > start ? newEnd : p; };
+    EditResult r;
+    r.valid = true;
+    EditOp op;
+    op.pos = size_t(start);
+    op.remove = size_t(end - start);
+    for (QChar ch : text)
+        op.insert.push_back(ch.unicode());
+    r.ops.push_back(std::move(op));
+    r.cursor = size_t(moved(m_cursor));
+    r.anchor = size_t(moved(m_selStart == m_cursor ? m_selEnd : m_selStart));
+    applyResult(r);
+    // Rendered right away, even if the cursor touches it.
+    if (m_cursor >= start && m_cursor <= newEnd && m_selStart == m_selEnd) {
+        m_quietPos = m_cursor;
+        updateReveal();
+    }
+}
+
+void MdEditor::setLink(int pos, const QString &text, const QString &target)
+{
+    const LinkInfo l = m_engine->link_info(size_t(std::max(0, pos)));
+    if (!l.editable)
+        return;
+    const QByteArray t = text.toUtf8(), d = target.toUtf8();
+    const rust::String src = m_engine->link_source(size_t(pos), rust::Str(t.constData(), size_t(t.size())),
+                                                   rust::Str(d.constData(), size_t(d.size())));
+    replaceQuietly(int(l.start), int(l.end), QString::fromUtf8(src.data(), qsizetype(src.size())));
+}
+
+void MdEditor::removeLink(int pos)
+{
+    const LinkInfo l = m_engine->link_info(size_t(std::max(0, pos)));
+    if (l.editable)
+        replaceQuietly(int(l.start), int(l.end), QString::fromUtf8(l.text.data(), qsizetype(l.text.size())));
+}
+
+void MdEditor::addLink(int start, int end, const QString &text, const QString &target)
+{
+    const QByteArray t = text.toUtf8(), d = target.toUtf8();
+    const rust::String src = m_engine->new_link_source(rust::Str(t.constData(), size_t(t.size())),
+                                                       rust::Str(d.constData(), size_t(d.size())));
+    const QString link = QString::fromUtf8(src.data(), qsizetype(src.size()));
+    // The cursor goes behind the new link, ready to type on.
+    emit requestSelection(end, end);
+    replaceQuietly(start, end, link);
+}
+
+QVariantMap MdEditor::footnoteAt(int pos) const
+{
+    const FootnoteHit f = m_engine->footnote_at(size_t(std::max(0, pos)));
+    return {
+        {QStringLiteral("found"), f.found},
+        {QStringLiteral("def"), f.def},
+        {QStringLiteral("start"), int(f.start)},
+        {QStringLiteral("end"), int(f.end)},
+        {QStringLiteral("target"), int(f.target)},
+        {QStringLiteral("text"), QString::fromUtf8(f.text.data(), qsizetype(f.text.size()))},
+    };
+}
+
+void MdEditor::copyText(const QString &text) const
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+QString MdEditor::clipboardUrl() const
+{
+    const QString t = QGuiApplication::clipboard()->text().trimmed();
+    const bool url = t.startsWith(QLatin1String("https://")) || t.startsWith(QLatin1String("http://"));
+    return url && t.size() < 4000 && !t.contains(QLatin1Char(' ')) && !t.contains(QLatin1Char('\n')) ? t : QString();
 }
 
 QVariantList MdEditor::headings() const
