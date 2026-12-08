@@ -10,11 +10,12 @@
 //! syntax it doesn't cover: `==highlight==`, `%%comments%%`, `#tags`, bare
 //! URLs and callout headers.
 
-mod obsidian;
+pub mod obsidian;
 #[cfg(test)]
 mod tests;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Style bits of a segment. Several can be combined.
@@ -48,7 +49,13 @@ pub mod style {
     pub const LIST_NUMBER: u32 = 1 << 18;
     /// Callout title text.
     pub const CALLOUT_TITLE: u32 = 1 << 19;
-    pub const SUPERSCRIPT: u32 = 1 << 20;
+    /// Last character of a footnote reference or label. While that is
+    /// collapsed, its number is drawn here: the bits from `NUMBER_SHIFT` on.
+    pub const NUMBERED: u32 = 1 << 20;
+    pub const NUMBER_SHIFT: u32 = 21;
+    pub const NUMBER_MAX: u32 = 1023;
+    /// The number is that of a definition (`1.`), not a raised reference.
+    pub const NUMBER_DEF: u32 = 1 << 31;
 }
 
 /// Line kinds.
@@ -482,7 +489,6 @@ pub fn analyze(text: &str) -> Analysis {
                         ls[l0].kind = kind::FOOTDEF;
                         let line = &text[r.start..line_end(l0)];
                         if let Some(colon) = line.find("]:") {
-                            spans.push(Span { start: r.start, end: r.start + colon + 2, style: style::MARKER | style::FOOTNOTE, reveal: r.start..line_end(l0) });
                             let body = &text[r.start + colon + 2..r.end.max(line_end(l0))];
                             let at = r.start + colon + 2 + body.bytes().take_while(|&c| c == b' ' || c == b'\t').count();
                             let shown = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
@@ -552,9 +558,6 @@ pub fn analyze(text: &str) -> Analysis {
             Event::FootnoteReference(label) => {
                 mark_child(&mut stack, &r);
                 footnotes.push((r.clone(), label.to_lowercase(), None));
-                spans.push(Span { start: r.start, end: r.end, style: style::FOOTNOTE | style::SUPERSCRIPT, reveal: r.clone() });
-                spans.push(Span { start: r.start, end: (r.start + 2).min(r.end), style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
-                spans.push(Span { start: r.end.saturating_sub(1), end: r.end, style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
             }
             Event::TaskListMarker(done) => {
                 mark_child(&mut stack, &r);
@@ -587,6 +590,8 @@ pub fn analyze(text: &str) -> Analysis {
             Event::Text(_) | Event::SoftBreak | Event::HardBreak => mark_child(&mut stack, &r),
         }
     }
+
+    footnote_spans(&footnotes, |b| line_end(line_of(b)), &mut spans);
 
     // Blockquote `>` prefixes and callouts.
     for l in 0..nlines {
@@ -721,6 +726,30 @@ pub fn analyze(text: &str) -> Analysis {
     out.words = w;
     out.chars = c;
     out
+}
+
+/// Footnotes are numbered in the order the text first refers to them,
+/// whatever their labels. A definition nothing refers to has no number and
+/// stays as written.
+fn footnote_spans(footnotes: &[(Range<usize>, String, Option<(String, usize)>)], line_end: impl Fn(usize) -> usize, spans: &mut Vec<Span>) {
+    let mut numbers: HashMap<&str, u32> = HashMap::new();
+    for (_, label, _) in footnotes.iter().filter(|f| f.2.is_none()) {
+        let next = numbers.len() as u32 + 1;
+        numbers.entry(label).or_insert(next);
+    }
+    for (r, label, def) in footnotes {
+        let number = numbers.get(label.as_str()).copied().filter(|&n| n <= style::NUMBER_MAX);
+        let reveal = if def.is_some() { r.start..line_end(r.start) } else { r.clone() };
+        let collapse = if number.is_some() { style::COLLAPSE } else { 0 };
+        let close = r.end - if def.is_some() { 2 } else { 1 };
+        spans.push(Span { start: r.start, end: r.end, style: style::FOOTNOTE | collapse, reveal: reveal.clone() });
+        spans.push(Span { start: r.start, end: (r.start + 2).min(r.end), style: style::MARKER, reveal: reveal.clone() });
+        spans.push(Span { start: close, end: r.end, style: style::MARKER, reveal: reveal.clone() });
+        if let Some(n) = number {
+            let bits = style::NUMBERED | n << style::NUMBER_SHIFT | if def.is_some() { style::NUMBER_DEF } else { 0 };
+            spans.push(Span { start: r.end - 1, end: r.end, style: bits, reveal });
+        }
+    }
 }
 
 /// Indentation (in UTF-16 units) of a continuation line.

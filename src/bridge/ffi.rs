@@ -97,6 +97,27 @@ pub mod ffi {
         text: String,
     }
 
+    /// The callout around a position.
+    #[derive(Clone, Debug, Default)]
+    struct CalloutHit {
+        found: bool,
+        /// Its first line, and its lines' range in the text.
+        line: usize,
+        start: usize,
+        end: usize,
+        /// The type as written, and its place in the colour table.
+        name: String,
+        kind: u8,
+        /// Has a title of its own.
+        titled: bool,
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct CalloutType {
+        name: String,
+        kind: u8,
+    }
+
     #[derive(Clone, Debug, Default)]
     struct HeadingItem {
         level: u8,
@@ -128,6 +149,12 @@ pub mod ffi {
         fn link_source(self: &Engine, pos: usize, text: &str, target: &str) -> String;
         fn new_link_source(self: &Engine, text: &str, target: &str) -> String;
         fn footnote_at(self: &Engine, pos: usize) -> FootnoteHit;
+        fn callout_at(self: &Engine, pos: usize) -> CalloutHit;
+        /// Give the callout at `pos` another type; "" makes it plain text.
+        fn set_callout(self: &Engine, pos: usize, name: &str, cursor: usize, anchor: usize) -> EditResult;
+        /// Every type Obsidian knows, the ones that look alike in a row.
+        fn callout_types() -> Vec<CalloutType>;
+        fn callout_title(name: &str) -> String;
         fn embed_path(self: &Engine, target: &str) -> String;
 
         // ---- undo
@@ -172,4 +199,5 @@ pub mod ffi {
 
 pub use ffi::*;
 
-use crate::engine::{engine_new, Engine};
+use crate::engine::{callout_types, engine_new, Engine};
+use crate::md::obsidian::callout_title;

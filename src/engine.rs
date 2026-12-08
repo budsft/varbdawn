@@ -1,11 +1,11 @@
 //! Per-window editor state behind the C++ `MdEditor`: text mirror + undo,
 //! markdown analysis, smart edits and the file on disk.
 
-use crate::bridge::ffi::{EditOp, EditResult, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
+use crate::bridge::ffi::{CalloutHit, CalloutType, EditOp, EditResult, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
 use crate::doc::{self, FileState};
 use crate::edit::{self, Edit, Prefs};
 use crate::link;
-use crate::md::{self, Analysis, LinkRef};
+use crate::md::{self, flag, obsidian, Analysis, LinkRef};
 use crate::text::{Op, TextModel};
 use crate::vault;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,10 @@ pub struct Engine {
 
 pub fn engine_new() -> Box<Engine> {
     Box::new(Engine { text: TextModel::default(), analysis: Analysis::default(), prefs: Prefs::default(), file: None, saved_rev: 0, pending_reload: Vec::new() })
+}
+
+pub fn callout_types() -> Vec<CalloutType> {
+    obsidian::CALLOUT_TYPES.iter().map(|&(name, kind)| CalloutType { name: name.to_string(), kind }).collect()
 }
 
 fn to_ffi_ops(ops: Vec<Op>) -> Vec<EditOp> {
@@ -149,6 +153,27 @@ impl Engine {
             },
             None => hit,
         }
+    }
+
+    pub fn callout_at(&self, pos: usize) -> CalloutHit {
+        let lines = &self.analysis.lines;
+        let at = lines.partition_point(|l| l.start as usize <= pos).saturating_sub(1);
+        let inside = |l: &LineInfo| l.flags & flag::CALLOUT != 0;
+        if !lines.get(at).is_some_and(inside) {
+            return CalloutHit::default();
+        }
+        let Some(first) = (0..=at).rev().find(|&l| lines[l].flags & flag::CALLOUT_HEAD != 0) else { return CalloutHit::default() };
+        let last = (first + 1..lines.len()).take_while(|&l| inside(&lines[l]) && lines[l].flags & flag::CALLOUT_HEAD == 0).last().unwrap_or(first);
+        let (start, end) = (lines[first].start as usize, (lines[last].start + lines[last].len) as usize);
+        let Some(line) = self.text.text().get(start..start + lines[first].len as usize).map(String::from_utf16_lossy) else { return CalloutHit::default() };
+        let Some(head) = obsidian::callout_head(&line) else { return CalloutHit::default() };
+        let titled = !line[head.title..].trim().is_empty();
+        CalloutHit { found: true, line: first, start, end, kind: lines[first].level, titled, name: line[head.name].to_string() }
+    }
+
+    pub fn set_callout(&self, pos: usize, name: &str, cursor: usize, anchor: usize) -> EditResult {
+        let c = self.callout_at(pos);
+        result(if c.found { edit::set_callout(self.text.text(), c.start, c.end, name, cursor, anchor) } else { None })
     }
 
     pub fn link_at(&self, pos: usize) -> LinkHit {

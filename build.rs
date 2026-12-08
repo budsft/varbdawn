@@ -1,5 +1,9 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
+/// Lucide icons (ISC licence), named after the callout type they stand for.
+const CALLOUT_ICONS: [&str; 13] =
+    ["note", "abstract", "info", "todo", "tip", "success", "question", "warning", "failure", "danger", "bug", "example", "quote"];
+
 fn main() {
     let builder = CxxQtBuilder::new_qml_module(QmlModule::new("Varbdawn").qml_files([
         "qml/Main.qml",
@@ -20,10 +24,13 @@ fn main() {
         "qml/HoverCard.qml",
         "qml/LinkCard.qml",
         "qml/EditMenu.qml",
+        "qml/CalloutPicker.qml",
         "qml/SelfTest.qml",
     ]))
     // Window icon for runs that are not installed (the theme icon wins when present).
-    .qrc_resources(["assets/icons/varbdawn.svg", "assets/icons/varbdawn-small.svg"])
+    .qrc_resources(
+        ["varbdawn", "varbdawn-small"].map(String::from).into_iter().chain(CALLOUT_ICONS.map(|i| format!("callouts/{i}"))).map(|i| format!("assets/icons/{i}.svg")),
+    )
     .qt_module("Gui")
     .qt_module("Quick")
     .files(["src/bridge/app.rs", "src/bridge/settings.rs", "src/bridge/ffi.rs"])

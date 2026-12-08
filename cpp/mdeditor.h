@@ -11,6 +11,7 @@
 #include <QtGui/QTextCharFormat>
 #include <QtQml/qqmlregistration.h>
 #include <QtQuick/QQuickTextDocument>
+#include <cmath>
 
 struct Engine; // Rust (src/engine.rs)
 struct EditResult;
@@ -64,6 +65,11 @@ class MdEditor : public QObject
     Q_PROPERTY(QVariantList blocks READ blocks NOTIFY decorationsChanged)
     Q_PROPERTY(QVariantList bars READ bars NOTIFY decorationsChanged)
     Q_PROPERTY(QVariantList rules READ rules NOTIFY decorationsChanged)
+    /// Callout heads: {x, y, base, slot, icon, color, title}; `title` stands in
+    /// for a missing one.
+    Q_PROPERTY(QVariantList heads READ heads NOTIFY decorationsChanged)
+    /// Footnote numbers: {x, base, px, text, def}.
+    Q_PROPERTY(QVariantList notes READ notes NOTIFY decorationsChanged)
 
 public:
     explicit MdEditor(QObject *parent = nullptr);
@@ -110,6 +116,8 @@ public:
     QVariantList blocks() const { return m_blocks; }
     QVariantList bars() const { return m_bars; }
     QVariantList rules() const { return m_rules; }
+    QVariantList heads() const { return m_heads; }
+    QVariantList notes() const { return m_notes; }
 
     /// Load `path` ("" = new empty note). Returns false on a read error.
     Q_INVOKABLE bool open(const QString &path);
@@ -146,6 +154,15 @@ public:
     /// Footnote reference or definition label at `pos`:
     /// {found, def, start, end, target, text}
     Q_INVOKABLE QVariantMap footnoteAt(int pos) const;
+    /// The callout around `pos`: {found, start, end, name, kind, source}.
+    /// `source`: its first line is showing as written.
+    Q_INVOKABLE QVariantMap calloutAt(int pos) const;
+    /// Give the callout at `pos` another type; "" makes it plain text.
+    Q_INVOKABLE void setCallout(int pos, const QString &name);
+    /// Every callout type: [{name, kind, color, icon, alias}]. Types of the
+    /// same kind look alike and follow each other; `alias` is false for the
+    /// first one.
+    Q_INVOKABLE QVariantList calloutTypes();
     Q_INVOKABLE void copyText(const QString &text) const;
     /// The clipboard's text if it is a web address, else "".
     Q_INVOKABLE QString clipboardUrl() const;
@@ -213,6 +230,15 @@ private:
     /// the result displayed as rendered.
     void replaceQuietly(int start, int end, const QString &text);
     void rebuildFormats();
+    QColor calloutColor(int kind) const;
+    /// Address of a callout's icon in its colour (see CalloutIcons).
+    QString calloutIcon(int kind);
+    /// Space for the icon before a callout's title.
+    qreal iconSlot() const { return std::round(m_fontPx * 1.5); }
+    /// Text size of a footnote's number in text of size `px`, and the room it
+    /// gets.
+    qreal numberPx(qreal px, bool def) const { return def ? px : std::max<qreal>(8, std::round(px * 0.72)); }
+    qreal numberWidth(quint32 style, qreal px) const;
     /// Reformat everything if the theme changed since the last time.
     void applyTheme();
     QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
@@ -254,7 +280,7 @@ private:
     int m_revealLine = -1;
     int m_revealLine2 = -1;
 
-    QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules;
+    QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules, m_heads, m_notes;
     QTimer m_blockFmtTimer;
     QTimer m_decoTimer;
     QTimer m_themeTimer;
@@ -275,5 +301,6 @@ private:
     QColor m_bold, m_italic, m_code, m_quote, m_list, m_marker;
     qreal m_scale = 1; // zoom, for paddings and indents
     qreal m_fontPx = 16;
+    bool m_dark = true;
     mutable QHash<quint64, QTextCharFormat> m_fmtCache;
 };
