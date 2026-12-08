@@ -4,7 +4,7 @@
 
 A small, fast markdown editor for Linux (KDE Plasma / Arch first), written in Rust with a Qt Quick UI.
 It edits one note per window and is meant to be opened from a file manager such as Dolphin. It has no vault browser, graph or plugins.
-Notes look like they do in Obsidian's Live Preview, and Obsidian syntax works.
+It is a lightweight alternative to Obsidian and Logseq for editing plain markdown files.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -39,17 +39,17 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 - Headings, bold, italic, strikethrough, `==highlight==` and inline code.
 - Links, `[[wikilinks]]`, `[[note|alias]]` and `#tags`.
 - Bullet, numbered and task lists (click a checkbox to toggle it).
-- Blockquotes, callouts (`> [!note]` and the other Obsidian types), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
+- Blockquotes, callouts (`> [!note]`, `> [!tip]`, `> [!warning]`, …), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
 
 **Right-click.** Cut, copy and paste, formatting, paragraph styles, links and Insert (footnote, callout, table, code, …), for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
 
-**Callouts.** All of Obsidian's types, with its icons and colours; without a title of its own a callout shows its type. Right-click a rendered callout → Callout type to change or remove it. "All types…" lists every name, one row per look, and takes names of your own.
+**Callouts.** 27 types (note, tip, warning, …), with icons and colours; without a title of its own a callout shows its type. Right-click a rendered callout → Callout type to change or remove it. "All types…" lists every name, one row per look, and takes names of your own.
 
 **Footnotes.** They show as raised numbers, counted in the order the text refers to them, whatever their labels. Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
 
 **Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
 
-Wikilinks resolve the way Obsidian resolves them:
+Wikilinks are looked up in this order:
 1. the same folder,
 2. the vault root (the nearest folder above the note that contains `.obsidian/`),
 3. the vault's attachment folder,
@@ -63,14 +63,14 @@ Wikilinks resolve the way Obsidian resolves them:
 - Pasting a URL over selected text makes a link.
 
 **Saving.**
-- Autosave works like Obsidian: one second after you stop typing, and when the window loses focus or closes.
+- Notes save themselves one second after you stop typing, and when the window loses focus or closes.
 - Files are written atomically and keep their permissions, BOM and CRLF line endings. Bytes you didn't edit never change.
 - If another program changes the file, the window reloads it. If you had unsaved edits, it asks first.
 
 ## Why it's light
 
 - **Single instance.** Opening a second note hands the path to the running process over a unix socket (about 15 ms), and the note opens as a new window there.
-- **The editor is a plain QtQuick `TextEdit`.** Live Preview styling is applied as per-line `QTextLayout` formats computed in Rust (pulldown-cmark plus an Obsidian syntax pass). Only lines whose formatting changed are touched.
+- **The editor is a plain QtQuick `TextEdit`.** Live Preview styling is applied as per-line `QTextLayout` formats computed in Rust (pulldown-cmark plus a pass for wikilinks, callouts, tags and the like). Only lines whose formatting changed are touched.
 - **Lazy UI.** QQC2, the KDE style, Kirigami and file dialogs load the first time the menu, settings, find bar or a dialog is used.
 - **No idle work.** Nothing animates or redraws while you're not typing.
 
@@ -81,8 +81,6 @@ Measured on Arch/Plasma Wayland (Ryzen 5 5600X, NVIDIA), release build, opening 
 | exec → first frame | ~130 ms |
 | Private memory (USS), one window | 47–64 MB |
 | Each additional window | ~6 MB |
-
-Obsidian runs as several Electron processes and typically takes a few hundred MB.
 
 ## Install
 
@@ -133,4 +131,4 @@ Bug reports and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md
 
 [MIT](LICENSE). The callout icons are from [Lucide](https://lucide.dev) ([ISC and MIT](assets/icons/callouts/LICENSE)).
 
-varbdawn is an independent project, not affiliated with or endorsed by Obsidian.
+varbdawn is an independent project, not affiliated with Obsidian or Logseq.
