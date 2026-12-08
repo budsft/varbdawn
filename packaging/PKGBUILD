@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Lightweight, Obsidian-compatible markdown editor (Rust + Qt Quick)"
 arch=('x86_64')
 url="https://github.com/budsft/varbdawn"
-license=('MIT')
+license=('MIT' 'ISC')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' 'qqc2-desktop-style')
 makedepends=('rust' 'cargo' 'librsvg')
 provides=('varbdawn')
@@ -35,4 +35,5 @@ package() {
         install -Dm644 target/icons/$size.png "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/varbdawn.png"
     done
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 assets/icons/callouts/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.lucide"
 }

@@ -10,6 +10,8 @@ Item {
     property bool opened: false
     property int selected: 0
 
+    property var types: []
+
     // `s` marks where the cursor or selection goes (see src/edit.rs).
     readonly property string s: "\u0001"
     readonly property var groups: [
@@ -38,8 +40,9 @@ Item {
             { name: "Math block", code: "$$ ⏎ $$", kind: "block", arg: "$$\n" + s + "\n$$" },
             { name: "Properties", code: "--- ⏎ tags:", kind: "frontmatter" }
         ] },
-        { title: "Callouts", items: ["note", "tip", "info", "todo", "success", "question", "warning", "danger", "bug", "example", "quote"].map(c => (
-            { name: c[0].toUpperCase() + c.slice(1), code: "> [!" + c + "]", find: "callout", kind: "block", arg: "> [!" + c + "] " + c[0].toUpperCase() + c.slice(1) + "\n> " + s })) },
+        { title: "Callouts", items: types.map(c => (
+            { name: c.name[0].toUpperCase() + c.name.slice(1), code: "> [!" + c.name + "]", find: "callout", kind: "block", arg: "> [!" + c.name + "]\n> " + s,
+              icon: c.icon, color: c.color, alias: c.alias })) },
         { title: "Links", items: [
             { name: "Link", code: "[text](url)", keys: "Ctrl+K", kind: "link" },
             { name: "Note link", code: "[[note]]", find: "wikilink", kind: "inline", arg: "[[" + s + "]]" },
@@ -57,7 +60,8 @@ Item {
         const out = [];
         let n = 0;
         for (const g of groups) {
-            const items = g.items.filter(i => q === "" || (i.name + " " + i.code + " " + (i.find || "") + " " + g.title).toLowerCase().includes(q))
+            // Other names for the same thing only show up in a search.
+            const items = g.items.filter(i => q === "" ? !i.alias : (i.name + " " + i.code + " " + (i.find || "") + " " + g.title).toLowerCase().includes(q))
                                  .map(i => Object.assign({ index: n++ }, i));
             if (items.length > 0)
                 out.push({ title: g.title, items: items });
@@ -67,6 +71,7 @@ Item {
     readonly property var flat: shown.reduce((a, g) => a.concat(g.items), [])
 
     function open() {
+        types = win.calloutTypes(); // in the colours of the current theme
         search.text = "";
         selected = 0;
         view.contentY = 0;
@@ -197,12 +202,22 @@ Item {
                                         anchors.margins: -2
                                         color: root.theme.highlight
                                     }
+                                    Image {
+                                        id: icon
+                                        visible: source != ""
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        x: 10
+                                        width: 16
+                                        height: 16
+                                        sourceSize: Qt.size(16 * Screen.devicePixelRatio, 16 * Screen.devicePixelRatio)
+                                        source: cell.modelData.icon || ""
+                                    }
                                     Text {
                                         id: name
                                         anchors.verticalCenter: parent.verticalCenter
-                                        x: 10
+                                        x: icon.visible ? 34 : 10
                                         text: cell.modelData.name
-                                        color: ["bold", "italic", "code", "quote", "h1", "h2", "h3", "h4", "h5", "h6"].includes(cell.look)
+                                        color: cell.modelData.color ? cell.modelData.color : ["bold", "italic", "code", "quote", "h1", "h2", "h3", "h4", "h5", "h6"].includes(cell.look)
                                                ? root.theme.elementColor(cell.look) : root.theme.text
                                         font.pixelSize: 13
                                         font.bold: /^(bold|h\d)/.test(cell.look)

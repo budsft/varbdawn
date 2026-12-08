@@ -2,7 +2,8 @@ import QtQuick
 import Varbdawn
 
 // What Live Preview draws in place of markup: code/callout backgrounds,
-// quote bars, rules, bullets and task checkboxes. Positions come from
+// quote bars, rules, bullets, task checkboxes, callout icons and footnote
+// numbers. Positions come from
 // MdEditor in TextEdit coordinates, for the visible area only.
 Item {
     id: deco
@@ -10,6 +11,7 @@ Item {
     required property MdEditor md
     required property Theme theme
     required property real textWidth
+    property string fontFamily: Qt.application.font.family
     /// The instance below the text (z < 0) draws backgrounds; the one above
     /// draws everything else.
     property bool below: false
@@ -103,6 +105,49 @@ Item {
             }
             HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
             TapHandler { onTapped: deco.md.toggleTaskAt(box.modelData.pos) }
+        }
+    }
+
+    // Callouts: the icon before the title, and a title where none is written.
+    Repeater {
+        model: deco.below ? [] : deco.md.heads
+        Item {
+            id: head
+            required property var modelData
+            readonly property real s: Math.round(deco.theme.px * 1.125)
+            x: modelData.x
+            Image {
+                x: Math.round(-head.modelData.slot)
+                y: Math.round(head.modelData.y - head.s / 2)
+                width: head.s
+                height: head.s
+                sourceSize: Qt.size(head.s * Screen.devicePixelRatio, head.s * Screen.devicePixelRatio)
+                source: head.modelData.icon
+            }
+            Text {
+                visible: text !== ""
+                y: head.modelData.base - baselineOffset
+                text: head.modelData.title
+                textFormat: Text.PlainText
+                color: head.modelData.color
+                font.family: deco.fontFamily
+                font.pixelSize: deco.theme.px
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
+    // Footnote numbers: raised in the text, `1.` before the footnote itself.
+    Repeater {
+        model: deco.below ? [] : deco.md.notes
+        Text {
+            required property var modelData
+            x: modelData.x
+            y: modelData.base - baselineOffset
+            text: modelData.text
+            color: modelData.def ? deco.theme.muted : deco.theme.textAccent
+            font.family: deco.fontFamily
+            font.pixelSize: modelData.px
         }
     }
 }

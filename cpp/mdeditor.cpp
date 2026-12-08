@@ -2,15 +2,20 @@
 
 #include "varbdawn/src/bridge/ffi.cxx.h"
 
+#include <QtCore/QBuffer>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtGui/QAbstractTextDocumentLayout>
 #include <QtGui/QClipboard>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImageReader>
 #include <QtGui/QTextBlock>
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
 #include <QtGui/QTextLayout>
+#include <QtQml/QQmlEngine>
+#include <QtQuick/QQuickImageProvider>
 #include <algorithm>
 #include <cmath>
 
@@ -22,7 +27,9 @@ constexpr quint32 Bold = 1u << 0, Italic = 1u << 1, Strike = 1u << 2, Code = 1u 
                   Link = 1u << 5, Url = 1u << 6, Marker = 1u << 7, Collapse = 1u << 8, Ghost = 1u << 9,
                   Tag = 1u << 10, Comment = 1u << 11, Math = 1u << 12, Html = 1u << 13, Footnote = 1u << 14,
                   Wikilink = 1u << 15, Done = 1u << 16, Embed = 1u << 17, ListNumber = 1u << 18,
-                  CalloutTitle = 1u << 19, Superscript = 1u << 20;
+                  CalloutTitle = 1u << 19, Numbered = 1u << 20, NumberDef = 1u << 31;
+constexpr int NumberShift = 21;
+constexpr quint32 NumberMax = 1023;
 }
 namespace K {
 constexpr int Para = 0, Heading = 1, Fence = 2, Code = 3, Hr = 4, Table = 5, TableDelim = 6, FmFence = 7, Fm = 8,
@@ -48,11 +55,41 @@ constexpr qreal kCodePadY = 8;      // (--size-4-2)
 constexpr qreal kCalloutPadL = 24;  // callout padding (--size-4-6 / --size-4-3)
 constexpr qreal kCalloutPad = 12;
 
-// Callout colours (Obsidian --callout-* rgb), index = callout type.
-const QColor kCallout[14] = {
-    QColor(8, 109, 221),  QColor(8, 109, 221),  QColor(0, 191, 188),  QColor(8, 109, 221),  QColor(8, 109, 221),
-    QColor(0, 191, 188),  QColor(8, 185, 78),   QColor(236, 117, 0),  QColor(236, 117, 0),  QColor(233, 49, 71),
-    QColor(233, 49, 71),  QColor(233, 49, 71),  QColor(120, 82, 238), QColor(158, 158, 158),
+// Callout colours (Obsidian --callout-*) for light and dark themes.
+// Index = callout type, see CALLOUT_TYPES in src/md/obsidian.rs.
+enum { Blue, Cyan, Green, Orange, Red, Purple, Grey };
+constexpr QRgb kColors[2][7] = {
+    {0xff086ddd, 0xff00bfbc, 0xff08b94e, 0xffec7500, 0xffe93147, 0xff7852ee, 0xff9e9e9e},
+    {0xff027aff, 0xff53dfdd, 0xff44cf6e, 0xffe9973f, 0xfffb464c, 0xffa882ff, 0xff9e9e9e},
+};
+constexpr int kCalloutKinds = 14;
+constexpr int kCallout[kCalloutKinds] = {Blue,   Blue,   Cyan, Blue, Blue, Cyan,   Green,
+                                         Orange, Orange, Red,  Red,  Red,  Purple, Grey};
+
+/// `image://callout/<name>/<rrggbb>`: an icon of assets/icons/callouts in that
+/// colour. Registered when the first callout is drawn.
+class CalloutIcons : public QQuickImageProvider
+{
+public:
+    CalloutIcons()
+        : QQuickImageProvider(QQuickImageProvider::Image)
+    {
+    }
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
+    {
+        QFile file(QStringLiteral(":/qt/qml/Varbdawn/assets/icons/callouts/%1.svg").arg(id.section(QLatin1Char('/'), 0, 0)));
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        QByteArray svg = file.readAll();
+        svg.replace("currentColor", "#" + id.section(QLatin1Char('/'), 1, 1).toLatin1());
+        QBuffer buffer(&svg);
+        QImageReader reader(&buffer, "svg");
+        reader.setScaledSize(requested.isEmpty() ? QSize(48, 48) : requested);
+        const QImage image = reader.read();
+        if (size)
+            *size = image.size();
+        return image;
+    }
 };
 
 /// Per-block bookkeeping (QTextBlock::userState holds the layout key).
@@ -307,9 +344,21 @@ QString MdEditor::shownLine(int line) const
         for (int i = r.start; i < std::min<int>(r.start + r.length, t.size()); ++i)
             hidden[i] = r.format.intProperty(QTextFormat::FontPixelSize) == 1;
     QString out;
-    for (int i = 0; i < t.size(); ++i)
+    const auto lines = m_engine->lines();
+    const auto segs = m_engine->segs();
+    if (size_t(line) >= lines.size())
+        return {};
+    const LineInfo &li = lines[size_t(line)];
+    for (int i = 0; i < t.size(); ++i) {
         if (!hidden[i])
             out += t[i];
+        // The footnote number drawn in its place.
+        for (uint32_t k = li.seg_start; hidden[i] && k < li.seg_start + li.seg_count; ++k) {
+            const Seg &s = segs[k];
+            if (int(s.start) == i && (s.style & St::Numbered))
+                out += QString::number((s.style >> St::NumberShift) & St::NumberMax) + (s.style & St::NumberDef ? QStringLiteral(".") : QString());
+        }
+    }
     return out;
 }
 
@@ -390,7 +439,7 @@ void MdEditor::analyzeAndFormat()
 void MdEditor::rebuildFormats()
 {
     const QVariantMap &t = m_theme;
-    const bool dark = t.value(QStringLiteral("dark"), true).toBool();
+    const bool dark = m_dark = t.value(QStringLiteral("dark"), true).toBool();
     m_text = col(t, "text", dark ? QColor("#dadada") : QColor("#222222"));
     m_muted = col(t, "muted", dark ? QColor("#b3b3b3") : QColor("#5c5c5c"));
     m_faint = col(t, "faint", dark ? QColor("#666666") : QColor("#ababab"));
@@ -418,6 +467,37 @@ void MdEditor::rebuildFormats()
     m_mono = QFont(mono.isEmpty() ? QStringLiteral("monospace") : mono);
     m_mono.setStyleHint(QFont::Monospace);
     m_fmtCache.clear();
+}
+
+QColor MdEditor::calloutColor(int kind) const
+{
+    return QColor::fromRgb(kColors[m_dark][kCallout[std::clamp(kind, 0, kCalloutKinds - 1)]]);
+}
+
+QString MdEditor::calloutIcon(int kind)
+{
+    static const QStringList names = [] {
+        QStringList out(kCalloutKinds);
+        for (const CalloutType &t : callout_types())
+            if (out[t.kind].isEmpty())
+                out[t.kind] = QString::fromUtf8(t.name.data(), qsizetype(t.name.size()));
+        return out;
+    }();
+    QQmlEngine *engine = qmlEngine(this);
+    if (engine && !engine->imageProvider(QStringLiteral("callout")))
+        engine->addImageProvider(QStringLiteral("callout"), new CalloutIcons);
+    return QStringLiteral("image://callout/%1/%2")
+        .arg(names[std::clamp(kind, 1, kCalloutKinds - 1)], calloutColor(kind).name().mid(1));
+}
+
+qreal MdEditor::numberWidth(quint32 style, qreal px) const
+{
+    const bool def = style & St::NumberDef;
+    QFont f = m_font;
+    f.setPixelSize(int(numberPx(px, def)));
+    const QString n = QString::number((style >> St::NumberShift) & St::NumberMax);
+    // A reference gets a little air, so that two in a row stay apart.
+    return QFontMetricsF(f).horizontalAdvance(def ? n + QLatin1Char('.') : n) + (def ? 0 : px * 0.15);
 }
 
 QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
@@ -507,13 +587,11 @@ QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hi
         f.setForeground(m_faint);
     if (style & St::Footnote)
         f.setForeground(m_link);
-    if (style & St::Superscript)
-        f.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
     if (style & St::ListNumber)
         f.setForeground(m_list);
     if (style & St::CalloutTitle) {
         f.setFontWeight(600);
-        f.setForeground(kCallout[std::clamp(level, 0, 13)]);
+        f.setForeground(calloutColor(level));
     }
     if (style & (St::Marker | St::Url)) {
         f.setForeground(m_marker);
@@ -538,11 +616,15 @@ QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hi
         f.clearBackground();
         f.setFontUnderline(false);
         f.setFontStrikeOut(false);
-        // Superscript would scale 1 px down to 0 px.
-        f.setVerticalAlignment(QTextCharFormat::AlignNormal);
+        if (style & St::Numbered) {
+            // Room for the footnote's number, which Decorations.qml draws.
+            f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+            f.setFontLetterSpacing(numberWidth(style, px));
+        } else {
+            f.setFontLetterSpacingType(QFont::PercentageSpacing);
+            f.setFontLetterSpacing(1);
+        }
         px = 1;
-        f.setFontLetterSpacingType(QFont::PercentageSpacing);
-        f.setFontLetterSpacing(1);
     }
     f.setProperty(QTextFormat::FontPixelSize, int(std::max<qreal>(1, std::lround(px))));
     m_fmtCache.insert(key, f);
@@ -746,8 +828,11 @@ void MdEditor::applyBlockFormats()
             if (li.flags & F::Callout) {
                 left += (kCalloutPadL + (li.quote - 1) * kQuoteIndent) * m_scale;
                 right += kCalloutPad * m_scale;
-                if (li.flags & F::CalloutHead)
+                if (li.flags & F::CalloutHead) {
                     top += kCalloutPad * m_scale;
+                    if (m_mode != 1)
+                        left += iconSlot();
+                }
                 const bool last = size_t(i + 1) >= lines.size() || !(lines[size_t(i + 1)].flags & F::Callout)
                                   || (lines[size_t(i + 1)].flags & F::CalloutHead);
                 if (last)
@@ -821,9 +906,10 @@ void MdEditor::scheduleDecorations()
 
 void MdEditor::decorate()
 {
-    QVariantList bullets, tasks, blocks, bars, rules;
+    QVariantList bullets, tasks, blocks, bars, rules, heads, notes;
     if (m_doc && m_engine->lines().size() == size_t(m_doc->blockCount())) {
         const auto lines = m_engine->lines();
+        const auto segs = m_engine->segs();
         QAbstractTextDocumentLayout *lay = m_doc->documentLayout();
         const qreal top = m_vpTop - m_vpHeight, bottom = m_vpTop + 2 * m_vpHeight;
         int pos = lay->hitTest(QPointF(1, std::max<qreal>(0, top)), Qt::FuzzyHit);
@@ -903,7 +989,7 @@ void MdEditor::decorate()
                 gc = m_codeBg;
             } else if (m_mode != 1 && (li.flags & F::Callout)) {
                 gk = 3;
-                QColor c = kCallout[std::clamp<int>(li.level, 0, 13)];
+                QColor c = calloutColor(li.level);
                 c.setAlpha(26);
                 gc = c;
             }
@@ -955,6 +1041,43 @@ void MdEditor::decorate()
                 m[QStringLiteral("pos")] = b.position();
                 tasks.append(m);
             }
+            if (li.flags & F::CalloutHead) {
+                const CalloutHit c = m_engine->callout_at(size_t(b.position()));
+                const bool untitled = !c.titled && revealKey(ln) == 0;
+                // A line with nothing but collapsed markup has a tiny font of
+                // its own; text sits at the bottom of a line.
+                const qreal base = untitled ? lineTop + first.height() - fm.descent() : lineTop + first.ascent();
+                const rust::String title = untitled ? callout_title(c.name) : rust::String();
+                heads.append(QVariantMap{
+                    {QStringLiteral("x"), br.left() + first.cursorToX(0)},
+                    {QStringLiteral("y"), base - fm.capHeight() / 2},
+                    {QStringLiteral("base"), base},
+                    {QStringLiteral("slot"), iconSlot()},
+                    {QStringLiteral("icon"), calloutIcon(li.level)},
+                    {QStringLiteral("color"), calloutColor(li.level)},
+                    {QStringLiteral("title"), QString::fromUtf8(title.data(), qsizetype(title.size()))},
+                });
+            }
+            const bool mayReveal = m_mode == 0 && ln >= m_revealLine && ln <= m_revealLine2;
+            for (uint32_t i = li.seg_start; i < li.seg_start + li.seg_count; ++i) {
+                const Seg &s = segs[i];
+                if (!(s.style & St::Numbered) || (mayReveal && segRevealed(li, s)))
+                    continue;
+                const QTextLine at = tl->lineForTextPosition(int(s.start));
+                if (!at.isValid())
+                    continue;
+                const bool def = s.style & St::NumberDef;
+                const qreal px = li.kind == K::Heading ? m_fontPx * kHSize[std::clamp<int>(li.level, 1, 6)] : m_fontPx;
+                const QString n = QString::number((s.style >> St::NumberShift) & St::NumberMax);
+                notes.append(QVariantMap{
+                    {QStringLiteral("x"), br.left() + at.cursorToX(int(s.start)) + (def ? 0 : px * 0.06)},
+                    // Raised so that its top is level with that of the capitals.
+                    {QStringLiteral("base"), br.top() + at.y() + at.ascent() - (def ? 0 : px * 0.28)},
+                    {QStringLiteral("px"), int(numberPx(px, def))},
+                    {QStringLiteral("text"), def ? n + QLatin1Char('.') : n},
+                    {QStringLiteral("def"), def},
+                });
+            }
             if (li.kind == K::Hr && revealKey(ln) == 0) {
                 QVariantMap m;
                 m[QStringLiteral("y")] = (br.top() + textBottom) / 2;
@@ -971,6 +1094,8 @@ void MdEditor::decorate()
     m_blocks = blocks;
     m_bars = bars;
     m_rules = rules;
+    m_heads = heads;
+    m_notes = notes;
     emit decorationsChanged();
 }
 
@@ -1261,6 +1386,45 @@ QVariantMap MdEditor::footnoteAt(int pos) const
         {QStringLiteral("target"), int(f.target)},
         {QStringLiteral("text"), QString::fromUtf8(f.text.data(), qsizetype(f.text.size()))},
     };
+}
+
+QVariantMap MdEditor::calloutAt(int pos) const
+{
+    const CalloutHit c = m_engine->callout_at(size_t(std::max(0, pos)));
+    return {
+        {QStringLiteral("found"), c.found},
+        {QStringLiteral("start"), int(c.start)},
+        {QStringLiteral("end"), int(c.end)},
+        {QStringLiteral("name"), QString::fromUtf8(c.name.data(), qsizetype(c.name.size()))},
+        {QStringLiteral("kind"), int(c.kind)},
+        {QStringLiteral("source"), c.found && (m_mode == 1 || revealKey(int(c.line)) != 0)},
+    };
+}
+
+void MdEditor::setCallout(int pos, const QString &name)
+{
+    if (!m_doc || readOnly())
+        return;
+    const QByteArray n = name.toUtf8();
+    const size_t anc = size_t(m_selStart == m_cursor ? m_selEnd : m_selStart);
+    applyResult(m_engine->set_callout(size_t(std::max(0, pos)), rust::Str(n.constData(), size_t(n.size())), size_t(m_cursor), anc));
+}
+
+QVariantList MdEditor::calloutTypes()
+{
+    QVariantList out;
+    int last = 0;
+    for (const CalloutType &t : callout_types()) {
+        out.append(QVariantMap{
+            {QStringLiteral("name"), QString::fromUtf8(t.name.data(), qsizetype(t.name.size()))},
+            {QStringLiteral("kind"), int(t.kind)},
+            {QStringLiteral("color"), calloutColor(t.kind)},
+            {QStringLiteral("icon"), calloutIcon(t.kind)},
+            {QStringLiteral("alias"), t.kind == last},
+        });
+        last = t.kind;
+    }
+    return out;
 }
 
 void MdEditor::copyText(const QString &text) const

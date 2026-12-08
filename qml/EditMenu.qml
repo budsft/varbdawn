@@ -25,10 +25,14 @@ Item {
     readonly property bool onFootnote: hit !== null && hit.kind === "footnote"
     readonly property bool canEdit: md.mode !== 2 && !md.readOnly
     property bool hasSelection: false
+    /// calloutAt() of the rendered callout under the pointer, or null.
+    property var callout: null
+    /// The cursor before the click.
+    property int before: 0
 
     function openAt(sx, sy) {
         const p = edit.mapFromItem(null, sx, sy);
-        const before = edit.cursorPosition;
+        before = edit.cursorPosition;
         hit = win.hitAt(p.x, p.y);
         clicked = edit.positionAt(p.x, p.y);
         used = false;
@@ -36,6 +40,17 @@ Item {
         edit.forceActiveFocus();
         const m = root.mapFromItem(null, sx, sy);
         menu.popup(m.x, m.y); // first: while it is open no markup shows or hides
+        const c = md.calloutAt(clicked), line = edit.positionToRectangle(clicked);
+        // positionAt() finds the nearest text, however far away.
+        callout = c.found && !c.source && !md.readOnly && p.y > line.y - 16 && p.y < line.y + line.height + 16 ? c : null;
+        types = callout ? md.calloutTypes().filter(t => common.includes(t.name) || t.name === c.name.toLowerCase()) : [];
+        for (let i = 0; i < menu.count; i++) {
+            const item = menu.itemAt(i);
+            if (item.subMenu === typeMenu) {
+                item.visible = callout !== null;
+                item.height = callout ? item.implicitHeight : 0;
+            }
+        }
         const inSelection = edit.selectionStart < edit.selectionEnd && clicked >= edit.selectionStart && clicked <= edit.selectionEnd;
         if (!inSelection) {
             back = hit ? before : clicked;
@@ -61,6 +76,17 @@ Item {
         used = true;
         f();
     }
+    /// The types offered directly, besides the current one; the picker has all.
+    readonly property var common: ["note", "info", "tip", "success", "question", "warning", "danger", "example", "quote"]
+    property var types: []
+    function setCallout(name) {
+        const at = callout.start;
+        win.pinned(() => md.setCallout(at, name));
+    }
+    /// A new block goes below the clicked line, or around what the user selected.
+    function insertBlock(kind, arg) {
+        act(() => { dropWord(clicked); win.insertMarkup(kind, arg); });
+    }
     function insert(kind, arg) { act(() => win.insertMarkup(kind, arg)) }
 
     component Entry: QQC2.MenuItem {
@@ -79,7 +105,7 @@ Item {
         onClosed: {
             if (!root.used && (root.autoWord || root.hit))
                 root.dropWord(root.back);
-            if (!root.win.linkCardOpen && !root.win.markupOpen)
+            if (!root.win.linkCardOpen && !root.win.markupOpen && !root.win.calloutOpen)
                 root.win.focusEditor();
         }
 
@@ -113,7 +139,35 @@ Item {
             icon.name: "go-jump"
             onTriggered: root.act(() => root.win.goToFootnote(root.hit))
         }
-        Line { when: root.hit !== null }
+        QQC2.Menu {
+            id: typeMenu
+            title: "Callout type"
+            icon.name: "format-text-blockquote"
+            Instantiator {
+                model: root.types
+                delegate: QQC2.MenuItem {
+                    required property var modelData
+                    text: modelData.name[0].toUpperCase() + modelData.name.slice(1)
+                    icon.source: modelData.icon
+                    font.bold: root.callout !== null && modelData.name === root.callout.name.toLowerCase()
+                    onTriggered: root.act(() => { root.dropWord(root.before); root.setCallout(modelData.name); })
+                }
+                onObjectAdded: (i, o) => typeMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => typeMenu.removeItem(o)
+            }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem {
+                text: "All types…"
+                icon.name: "view-list-details"
+                onTriggered: root.act(() => { root.dropWord(root.before); root.win.pickCallout(root.callout.name, root.setCallout); })
+            }
+            QQC2.MenuItem {
+                text: "Remove callout"
+                icon.name: "edit-clear"
+                onTriggered: root.act(() => { root.dropWord(root.before); root.setCallout(""); })
+            }
+        }
+        Line { when: root.hit !== null || root.callout !== null }
 
         Entry { text: "Cut"; icon.name: "edit-cut"; enabled: root.hasSelection && root.canEdit; onTriggered: root.act(() => root.edit.cut()) }
         Entry { text: "Copy"; icon.name: "edit-copy"; enabled: root.hasSelection; onTriggered: root.act(() => root.edit.copy()) }
@@ -159,6 +213,23 @@ Item {
             QQC2.MenuItem { text: "Task"; icon.name: "checkbox"; onTriggered: root.insert("line", "- [ ] ") }
             QQC2.MenuItem { text: "Quote"; icon.name: "format-text-blockquote"; onTriggered: root.insert("line", "> ") }
         }
+        QQC2.Menu {
+            title: "Insert"
+            icon.name: "list-add"
+            enabled: root.canEdit
+            // Behind the clicked word.
+            QQC2.MenuItem { text: "Footnote"; icon.name: "format-text-superscript"; onTriggered: root.insert("footnote") }
+            QQC2.MenuItem { text: "Callout…"; icon.name: "documentinfo"; onTriggered: root.act(() => { root.dropWord(root.clicked); root.win.pickCallout("", root.win.insertCallout); }) }
+            QQC2.MenuItem { text: "Table"; icon.name: "insert-table"; onTriggered: root.insertBlock("newblock", "| \u0001Column\u0001 | Column |\n| ------ | ------ |\n|        |        |") }
+            QQC2.MenuItem { text: "Code block"; icon.name: "format-text-code"; onTriggered: root.insertBlock("block", "```\n\u0001\n```") }
+            QQC2.MenuItem { text: "Math block"; icon.name: "insert-math-expression"; onTriggered: root.insertBlock("block", "$$\n\u0001\n$$") }
+            QQC2.MenuItem { text: "Horizontal line"; icon.name: "insert-horizontal-rule"; onTriggered: root.insertBlock("newblock", "---\n\u0001") }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem { text: "Image or file"; icon.name: "insert-image"; onTriggered: root.act(() => { root.dropWord(root.clicked); root.win.insertMarkup("inline", "![[\u0001]]"); }) }
+            QQC2.MenuItem { text: "Properties"; icon.name: "document-properties"; onTriggered: root.act(() => root.win.insertMarkup("frontmatter")) }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem { text: "All markup…"; icon.name: "view-list-details"; onTriggered: root.act(() => root.win.openMarkup()) }
+        }
         Entry {
             when: root.canEdit && !root.onLink
             text: "Add external link…"
@@ -171,12 +242,6 @@ Item {
             text: "Link to note"
             icon.name: "link"
             onTriggered: root.insert("inline", "[[\u0001]]")
-        }
-        Entry {
-            when: root.canEdit
-            text: "More markup…"
-            icon.name: "list-add"
-            onTriggered: root.act(() => root.win.openMarkup())
         }
         Line { when: root.canEdit }
         Entry { when: root.canEdit; text: "Undo"; icon.name: "edit-undo"; enabled: root.md.canUndo; onTriggered: root.act(() => { root.dropWord(root.clicked); root.md.undo(); }) }

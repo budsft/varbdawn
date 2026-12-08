@@ -5,6 +5,7 @@
 //! Everything works on the editor text (UTF-16) and returns the edits to
 //! apply; the caller records them as one undo group.
 
+use crate::md::obsidian::{callout_head, callout_title};
 use crate::text::Op;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,6 +551,48 @@ pub fn toggle_line(text: &[u16], cursor: usize, anchor: usize, prefix: &str) -> 
             (false, false) => (at, remove, prefix.to_string()),
         })
         .collect();
+    line_edits(edits, cursor, anchor)
+}
+
+/// Change the note's callout whose lines are [start, end) to another type, or
+/// to plain text when `name` is empty. A title that only repeats the type
+/// follows it; any other title is kept.
+pub fn set_callout(text: &[u16], start: usize, end: usize, name: &str, cursor: usize, anchor: usize) -> Option<Edit> {
+    let (_, le) = line_bounds(text, start);
+    let line = s(&text[start..le]);
+    let head = callout_head(&line)?;
+    let at = |b: usize| start + len16(&line[..b]);
+    let title = line[head.title..].trim();
+    let own_title = !title.is_empty() && title != callout_title(&line[head.name.clone()]);
+    let mut edits = Vec::new();
+    if !name.is_empty() {
+        edits.push((at(head.name.start), len16(&line[head.name.clone()]), name.to_string()));
+        if !title.is_empty() && !own_title {
+            edits.push((at(head.title), le - at(head.title), callout_title(name)));
+        }
+        return Some(line_edits(edits, cursor, anchor));
+    }
+    if own_title {
+        edits.push((start, at(head.title) - start, String::new()));
+    } else {
+        edits.push((start, (le + 1).min(end.max(le)) - start, String::new()));
+    }
+    let mut pos = le + 1;
+    while pos < end {
+        let (ls, le) = line_bounds(text, pos);
+        let line = s(&text[ls..le]);
+        let quote = line.len() - line.trim_start().len();
+        if let Some(rest) = line[quote..].strip_prefix('>') {
+            edits.push((ls, quote + 1 + usize::from(rest.starts_with(' ')), String::new()));
+        }
+        pos = le + 1;
+    }
+    Some(line_edits(edits, cursor, anchor))
+}
+
+/// Several replacements `(position, units to remove, new text)` in ascending
+/// order, with the cursor and anchor staying at their text.
+fn line_edits(edits: Vec<(usize, usize, String)>, cursor: usize, anchor: usize) -> Edit {
     let map = |p: usize| {
         let mut out = p as isize;
         for (at, remove, ins) in &edits {
@@ -828,6 +871,18 @@ mod tests {
         let e = insert_block(&t, 7, 0, "> [!note] Title\n> \u{1}", true);
         assert_eq!(s(&e.ops[0].insert), "> [!note] Title\n> one\n> two\n");
         assert_eq!((e.ops[0].pos, e.ops[0].remove), (0, 7));
+    }
+
+    #[test]
+    fn callout_types_change() {
+        let set = |x: &str, name: &str| run(x, |t, c| set_callout(t, 0, t.len(), name, c, c)).unwrap();
+        assert_eq!(set("> [!tip] My title\n> bo|dy", "warning"), "> [!warning] My title\n> bo|dy");
+        assert_eq!(set("> [!tip]- Tip\n> body|", "faq"), "> [!faq]- Faq\n> body|");
+        assert_eq!(set("> [!tip]\n> body|", "faq"), "> [!faq]\n> body|");
+        assert_eq!(set("> [!tip]\n> one\n>\n> - t|wo\n> > three", ""), "one\n\n- t|wo\n> three");
+        assert_eq!(set("> [!tip] Mine\n> one|", ""), "Mine\none|");
+        assert_eq!(set("> [!tip]|", ""), "|");
+        assert!(run("> quote|", |t, c| set_callout(t, 0, t.len(), "tip", c, c)).is_none());
     }
 
     #[test]

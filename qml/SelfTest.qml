@@ -19,6 +19,7 @@ Item {
     required property Loader hoverCard
     required property Loader linkCard
     required property Loader context
+    required property Loader callouts
     property int failures: 0
 
     function check(name, cond, detail) {
@@ -145,6 +146,8 @@ Item {
         footnotes();
         links();
         contextMenu();
+        insertMenu();
+        calloutTypes();
 
         App.log(failures === 0 ? "SELFTEST PASS" : "SELFTEST FAIL (" + failures + ")");
         Qt.exit(failures === 0 ? 0 : 1);
@@ -359,13 +362,13 @@ Item {
     // window must look the same as after repainting the whole text.
     function drawn() {
         edit.text = "# Title with `code`\n\nSome **bold**, *italic*, ==mark== and `inline code` words.\nNext **line** here.\n\n"
-            + "- item `one`\n- item **two**\n\n> quote with **bold**\n\n```js\nlet a = 1;\nlet b = 2;\n```\n\nplain words\n\n---\n\nlast `x` line\n\n```\nsecond\n```\n\nend of note";
+            + "- item `one`\n- item **two**\n\n> quote with **bold**\n\n```js\nlet a = 1;\nlet b = 2;\n```\n\nplain words\n\n---\n\nlast `x` line\n\n```\nsecond\n```\n\n> [!tip]\n> body `z`\n\nref[^n] and[^m] more\n\n[^n]: noted\n[^m]: also\n\nend of note";
         flick.contentY = 0;
         edit.cursorVisible = false;
         edit.cursorPosition = edit.length;
         mouse.wait(100);
         const grab = () => { edit.cursorVisible = false; mouse.wait(30); return mouse.grabImage(edit); };
-        const words = ["itle", "ome", "old**,", "talic", "ark==", "nline", "words.", "ine**", "here", "one`", "two", "ote with", "old**\n\n```", "let a", "let b", "lain", "x` line", "ast `", "econd", "nd of"];
+        const words = ["itle", "ome", "old**,", "talic", "ark==", "nline", "words.", "ine**", "here", "one`", "two", "ote with", "old**\n\n```", "let a", "let b", "lain", "x` line", "ast `", "econd", "nd of", "!tip", "ody", "^n] and", "ore\n", "oted"];
         let seed = 7, bad = 0, last = "";
         for (let i = 0; i < 60; i++) {
             seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -574,5 +577,117 @@ Item {
         choose("Remove link");
         check("remove link from the menu", edit.text === text.replace("[site](https://x.org)", "site"), edit.text);
         check("menu: Heading 2 works", entry("Heading 2") !== null && entry("Quote") !== null);
+    }
+
+    function insertMenu() {
+        // A footnote goes behind the clicked word; its number replaces the markup.
+        reset("first words here\n\nlast[^a] line\n\n[^a]: old", 0);
+        check("named footnotes are numbered", md.shownLine(2) === "last1 line" && md.shownLine(4) === "1. old", md.shownLine(2) + " | " + md.shownLine(4));
+        clickAt(8, Qt.RightButton);
+        mouse.wait(250);
+        choose("Footnote");
+        check("footnote behind the word", edit.text === "first words[^1] here\n\nlast[^a] line\n\n[^a]: old\n[^1]: " && edit.cursorPosition === edit.length, JSON.stringify(edit.text));
+        check("numbers follow the text", md.shownLine(0) === "first words1 here" && md.shownLine(2) === "last2 line" && md.shownLine(4) === "2. old" && md.shownLine(5) === "[^1]: ", [0, 2, 4, 5].map(l => md.shownLine(l)).join(" | "));
+        edit.cursorPosition = 0;
+        mouse.wait(60);
+        const n = md.notes, a = edit.positionToRectangle(11), b = edit.positionToRectangle(15);
+        check("numbers are drawn", n.length === 4 && n.filter(i => i.def).length === 2 && n[0].text === "1", JSON.stringify(n));
+        check("with room for them, above the baseline", b.x - a.x > 4 && b.x - a.x < 12 && Math.abs(n[0].x - a.x) < 2 && n[0].base < a.y + a.height * 0.65, JSON.stringify([a, b, n[0]]));
+        edit.cursorPosition = 12;
+        mouse.wait(60);
+        check("cursor shows the source", md.shownLine(0) === "first words[^1] here" && md.notes.length === 3, md.shownLine(0));
+        // Blocks go below the line, not around the clicked word.
+        for (const [name, want] of [["Table", "some word\n\n| Column |"], ["Code block", "some word\n\n```\n\n```"], ["Horizontal line", "some word\n\n---\n"]]) {
+            reset("some word", 0);
+            clickAt(6, Qt.RightButton);
+            mouse.wait(250);
+            choose(name);
+            check("insert " + name, edit.text.startsWith(want), JSON.stringify(edit.text));
+        }
+        reset("some word", 0);
+        clickAt(6, Qt.RightButton);
+        mouse.wait(250);
+        choose("Callout…");
+        check("picker opens", callouts.item.opened && callouts.item.flat.length === 27 && callouts.item.rows.length === 13, callouts.item.flat.length);
+        for (const ch of "tld")
+            mouse.keyClick(ch);
+        check("picker finds", callouts.item.flat.join() === "tldr", callouts.item.flat.join());
+        mouse.keyClick(Qt.Key_Return);
+        mouse.wait(200);
+        check("callout inserted", edit.text === "some word\n\n> [!tldr]\n> " && edit.cursorPosition === edit.length && edit.activeFocus, JSON.stringify(edit.text));
+        mouse.keyClick("x");
+        mouse.wait(60);
+        check("typing goes into it", edit.text.endsWith("> x"), JSON.stringify(edit.text));
+        check("title and icon stand in", md.heads.length === 1 && md.heads[0].title === "Tldr" && md.heads[0].icon.startsWith("image://callout/abstract/"), JSON.stringify(md.heads));
+    }
+    function typeMenuShown() {
+        for (let i = 0; i < context.item.popup.count; i++) {
+            const it = context.item.popup.itemAt(i);
+            if (it.subMenu && it.subMenu.title === "Callout type")
+                return it.visible && it.height > 0;
+        }
+        return false;
+    }
+    function calloutTypes() {
+        const text = "top\n\n> [!tip] My title\n> body words\n\nend";
+        const body = text.indexOf("words") + 1, open = (pos, cursor) => {
+            reset(text, cursor);
+            clickAt(pos, Qt.RightButton);
+            mouse.wait(250);
+        };
+        open(1, 0);
+        check("no callout entry on plain text", !typeMenuShown());
+        context.item.popup.close();
+        mouse.wait(200);
+        open(body, text.indexOf("My"));
+        check("no callout entry while its source shows", !typeMenuShown());
+        context.item.popup.close();
+        mouse.wait(200);
+        open(body, 1);
+        check("callout entry on a rendered callout", typeMenuShown());
+        check("current type is marked", entry("Tip").font.bold && !entry("Warning").font.bold);
+        choose("Warning");
+        check("type changed", edit.text === text.replace("tip", "warning"), JSON.stringify(edit.text));
+        check("cursor kept, callout rendered", edit.cursorPosition === 1 && edit.selectedText === "" && md.shownLine(2) === "My title", edit.cursorPosition + " " + md.shownLine(2));
+        md.undo();
+        check("one undo step", edit.text === text, edit.text);
+        open(body, 1);
+        choose("All types…");
+        check("picker marks the current type", callouts.item.opened && callouts.item.flat[callouts.item.selected] === "tip", callouts.item.selected);
+        mouse.keyClick(Qt.Key_Tab);
+        mouse.keyClick(Qt.Key_Return);
+        mouse.wait(200);
+        check("picker changes the type", edit.text === text.replace("tip", "hint") && edit.cursorPosition === 1, JSON.stringify(edit.text));
+        open(body, 1);
+        choose("All types…");
+        for (const ch of "my own!")
+            mouse.keyClick(ch);
+        mouse.keyClick(Qt.Key_Return);
+        mouse.wait(200);
+        check("a type of one's own", edit.text === text.replace("tip", "my-own"), JSON.stringify(edit.text));
+        open(body, 1);
+        choose("All types…");
+        mouse.keyClick(Qt.Key_Escape);
+        mouse.wait(200);
+        check("escape changes nothing", edit.text === text && !callouts.item.opened && edit.activeFocus);
+        open(body, 1);
+        choose("Remove callout");
+        check("remove callout keeps title and text", edit.text === "top\n\nMy title\nbody words\n\nend", JSON.stringify(edit.text));
+        win.setMode(2);
+        open(body, 1);
+        check("reading view has it too", typeMenuShown());
+        choose("Quote");
+        check("type changed in reading view", edit.text.indexOf("[!quote]") > 0, edit.text);
+        win.setMode(0);
+        const bad = md.calloutTypes().filter(t => !/^image:\/\/callout\/[a-z]+\/[0-9a-f]{6}$/.test(t.icon));
+        check("every type has an icon", bad.length === 0, JSON.stringify(bad));
+        // All of them load.
+        const probe = Qt.createQmlObject("import QtQuick; Image { width: 24; height: 24 }", t);
+        for (const c of md.calloutTypes()) {
+            probe.source = c.icon;
+            if (probe.status !== Image.Ready || probe.implicitWidth < 10)
+                check("icon " + c.name, false, probe.status);
+        }
+        probe.destroy();
     }
 }

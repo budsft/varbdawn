@@ -205,3 +205,32 @@ fn link_addresses_keep_their_parentheses() {
     let a = analyze("[w](https://en.wikipedia.org/wiki/A_(b)) x");
     assert_eq!(a.links[0].target, "https://en.wikipedia.org/wiki/A_(b)");
 }
+
+#[test]
+fn footnotes_are_numbered_by_first_reference() {
+    let a = analyze("x[^b] y[^a] z[^b]\n\n[^a]: A\n\n[^b]: B\n\n[^c]: C\n");
+    let number = |line: usize| -> Vec<(u32, bool)> {
+        let l = a.lines[line];
+        a.segs[l.seg_start as usize..(l.seg_start + l.seg_count) as usize]
+            .iter()
+            .filter(|s| s.style & style::NUMBERED != 0)
+            .map(|s| ((s.style >> style::NUMBER_SHIFT) & style::NUMBER_MAX, s.style & style::NUMBER_DEF != 0))
+            .collect()
+    };
+    assert_eq!(number(0), [(1, false), (2, false), (1, false)]);
+    assert_eq!((number(2), number(4)), (vec![(2, true)], vec![(1, true)]));
+    // Nothing refers to it: shown as written.
+    assert!(number(6).is_empty());
+    assert!(has(&a, 0, 1, 2, style::FOOTNOTE | style::MARKER | style::COLLAPSE));
+}
+
+#[test]
+fn callout_heads() {
+    let name = |l: &str| obsidian::callout_head(l).map(|h| (l[h.name.clone()].to_string(), l[h.title..].to_string()));
+    assert_eq!(name("> [!tldr]- Short"), Some(("tldr".into(), "Short".into())));
+    assert_eq!(name(">[!NOTE]"), Some(("NOTE".into(), "".into())));
+    assert_eq!(name("> [!a b] x"), None);
+    assert_eq!(name("> [link]"), None);
+    assert_eq!(obsidian::callout_title("NOTE"), "Note");
+    assert_eq!(obsidian::callout_title("my-own"), "My own");
+}

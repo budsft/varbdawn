@@ -32,9 +32,11 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 - Bullet, numbered and task lists (click a checkbox to toggle it).
 - Blockquotes, callouts (`> [!note]` and the other Obsidian types), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
 
-**Right-click.** Cut, copy and paste, formatting, paragraph styles and links, for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
+**Right-click.** Cut, copy and paste, formatting, paragraph styles, links and Insert (footnote, callout, table, code, …), for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
 
-**Footnotes.** Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
+**Callouts.** All of Obsidian's types, with its icons and colours; without a title of its own a callout shows its type. Right-click a rendered callout → Callout type to change or remove it. "All types…" lists every name, one row per look, and takes names of your own.
+
+**Footnotes.** They show as raised numbers, counted in the order the text refers to them, whatever their labels. Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
 
 **Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
 

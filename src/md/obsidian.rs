@@ -5,7 +5,8 @@ use super::{flag, kind, style, LineState, Span};
 use std::ops::Range;
 
 /// Callout types in the order of the colour table on the C++ side. Index 0 is
-/// unused (not a callout). Aliases map to the same index, like Obsidian.
+/// unused (not a callout). Aliases map to the same index, like Obsidian; the
+/// first name of an index is also the name of its icon (assets/icons/callouts).
 pub const CALLOUT_TYPES: &[(&str, u8)] = &[
     ("note", 1),
     ("abstract", 2),
@@ -41,6 +42,36 @@ pub fn callout_index(name: &str) -> u8 {
     CALLOUT_TYPES.iter().find(|(n, _)| *n == lower).map(|&(_, i)| i).unwrap_or(1)
 }
 
+/// The title of a callout that has none of its own: `tldr` → `Tldr`.
+pub fn callout_title(name: &str) -> String {
+    let name = name.to_lowercase().replace('-', " ");
+    let mut c = name.chars();
+    c.next().map(|first| first.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// What the first line of a callout consists of (byte offsets).
+pub struct CalloutHead {
+    /// `[!` … `]`, without those.
+    pub name: Range<usize>,
+    pub title: usize,
+}
+
+pub fn callout_head(line: &str) -> Option<CalloutHead> {
+    let rest = line.trim_start().strip_prefix('>')?.trim_start().strip_prefix("[!")?;
+    let start = line.len() - rest.len();
+    let name = start..start + rest.find(']')?;
+    if name.is_empty() || !line[name.clone()].chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    // Behind `]` and a fold sign.
+    let mut title = name.end + 1;
+    if matches!(line.as_bytes().get(title), Some(b'+' | b'-')) {
+        title += 1;
+    }
+    title += line[title..].bytes().take_while(|&b| b == b' ').count();
+    Some(CalloutHead { name, title })
+}
+
 pub(super) fn callouts(
     text: &str,
     line_bytes: &[usize],
@@ -57,28 +88,12 @@ pub(super) fn callouts(
         }
         let lr = line_bytes[l]..line_end(l);
         let line = &text[lr.clone()];
-        let after = line.trim_start().strip_prefix('>').map(|s| s.trim_start());
-        let Some(rest) = after.and_then(|s| s.strip_prefix("[!")) else {
+        let Some(head) = callout_head(line) else {
             l += 1;
             continue;
         };
-        let Some(close) = rest.find(']') else {
-            l += 1;
-            continue;
-        };
-        let name = &rest[..close];
-        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
-            l += 1;
-            continue;
-        }
-        let idx = callout_index(name);
-        // Byte offset of `[!` in the line, end of `]` plus a fold sign.
-        let bang = line.find("[!").unwrap_or(0);
-        let mut m_end = bang + 2 + close + 1;
-        if matches!(line.as_bytes().get(m_end), Some(b'+' | b'-')) {
-            m_end += 1;
-        }
-        let title_start = m_end + line[m_end..].bytes().take_while(|&b| b == b' ').count();
+        let idx = callout_index(&line[head.name]);
+        let title_start = head.title;
         spans.push(Span { start: lr.start, end: lr.start + title_start, style: style::MARKER | style::COLLAPSE, reveal: lr.clone() });
         if title_start < line.len() {
             spans.push(Span { start: lr.start + title_start, end: lr.end, style: style::CALLOUT_TITLE, reveal: lr.clone() });

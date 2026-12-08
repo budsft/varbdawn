@@ -83,6 +83,15 @@ Window {
         edit.forceActiveFocus();
         md.insertMarkup(kind, arg || "");
     }
+    function calloutTypes() { return md.calloutTypes() }
+    /// Ask for a callout type; `f` gets its name. `current` is marked.
+    function pickCallout(current, f) {
+        lazy(calloutLoader, "CalloutPicker.qml", { md: md, win: win, theme: theme }).open(current, f);
+    }
+    /// A new callout at the cursor or around the selected lines.
+    function insertCallout(name) {
+        insertMarkup("block", "> [!" + name + "]\n> \u0001");
+    }
     /// Text without its inline markup (outline, footnote popup).
     function plainText(t) {
         return t.replace(/!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*+|==|~~|`/g, "");
@@ -149,6 +158,7 @@ Window {
     // ---- links and footnotes
     readonly property bool contextOpen: contextLoader.item !== null && contextLoader.item.open
     readonly property bool markupOpen: markupLoader.item !== null && markupLoader.item.opened
+    readonly property bool calloutOpen: calloutLoader.item !== null && calloutLoader.item.opened
     readonly property bool linkCardOpen: linkLoader.item !== null && linkLoader.item.opened
 
     /// The footnote or link drawn at a point of the text: linkInfo() or
@@ -306,7 +316,7 @@ Window {
             } else if (App.screenshot !== "") {
                 shotTimer.start();
             } else if (App.selftest) {
-                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader });
+                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader, callouts: calloutLoader });
             }
         }
     }
@@ -474,7 +484,7 @@ Window {
                 viewportTop: flick.contentY - edit.y
                 viewportHeight: flick.height
                 textWidth: edit.width
-                holdReveal: press.active || margins.selecting || win.contextOpen || win.linkCardOpen
+                holdReveal: press.active || margins.selecting || win.contextOpen || win.linkCardOpen || win.calloutOpen
                 autosave: Settings.autosave
                 autosaveDelay: Settings.autosaveDelayMs
                 onRequestSelection: (anchor, cursor) => {
@@ -499,6 +509,7 @@ Window {
                 md: md
                 theme: theme
                 textWidth: edit.width
+                fontFamily: edit.font.family
             }
 
             // Passive; sees the press before the TextEdit moves the cursor.
@@ -755,6 +766,7 @@ Window {
     Loader { id: contextLoader; anchors.fill: parent }
     Loader { id: toastLoader; anchors.fill: parent; z: 9 }
     Loader { id: markupLoader; anchors.fill: parent; z: 10 }
+    Loader { id: calloutLoader; anchors.fill: parent; z: 10 }
     Loader { id: menuLoader }
     Loader { id: selfTestLoader }
     Loader { id: findLoader; anchors.fill: parent }
