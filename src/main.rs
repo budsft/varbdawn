@@ -6,6 +6,7 @@ mod doc;
 mod edit;
 mod engine;
 mod ipc;
+mod link;
 mod md;
 mod startup;
 mod text;

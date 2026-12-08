@@ -189,3 +189,19 @@ fn fences_reveal_with_the_whole_block() {
     let close = a.segs[a.lines[2].seg_start as usize];
     assert_eq!((close.reveal_start, close.reveal_end), (-9, 3));
 }
+
+#[test]
+fn footnotes_know_their_text() {
+    let a = analyze("é one[^1] two[^Note]\n\n[^1]: First **text**.\n\n[^note]: Second\n    more\n");
+    let f: Vec<_> = a.footnotes.iter().map(|f| (f.start, f.end, f.label.as_str(), f.def.clone())).collect();
+    assert_eq!(f[0], (5, 9, "1", None));
+    assert_eq!(f[1], (13, 20, "note", None));
+    assert_eq!(f[2], (22, 27, "1", Some(("First **text**.".to_string(), 28))));
+    assert_eq!(f[3].3.as_ref().unwrap().0, "Second\nmore");
+}
+
+#[test]
+fn link_addresses_keep_their_parentheses() {
+    let a = analyze("[w](https://en.wikipedia.org/wiki/A_(b)) x");
+    assert_eq!(a.links[0].target, "https://en.wikipedia.org/wiki/A_(b)");
+}

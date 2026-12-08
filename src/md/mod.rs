@@ -126,12 +126,23 @@ pub struct LinkRef {
     pub embed: bool,
 }
 
+/// A footnote reference (`[^1]`) or the label of a definition (`[^1]:`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Footnote {
+    pub start: u32,
+    pub end: u32,
+    pub label: String,
+    /// For a definition: its text, and where that starts.
+    pub def: Option<(String, u32)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Analysis {
     pub lines: Vec<LineInfo>,
     pub segs: Vec<Seg>,
     pub headings: Vec<Heading>,
     pub links: Vec<LinkRef>,
+    pub footnotes: Vec<Footnote>,
     pub words: u32,
     pub chars: u32,
 }
@@ -261,6 +272,7 @@ pub fn analyze(text: &str) -> Analysis {
         }
     };
 
+    let mut footnotes: Vec<(Range<usize>, String, Option<(String, usize)>)> = Vec::new();
     for (ev, r) in Parser::new_ext(text, options()).into_offset_iter() {
         match ev {
             Event::Start(tag) => {
@@ -465,12 +477,16 @@ pub fn analyze(text: &str) -> Analysis {
                             spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER, reveal: lr });
                         }
                     }
-                    Tag::FootnoteDefinition(_) => {
+                    Tag::FootnoteDefinition(label) => {
                         let l0 = line_of(r.start);
                         ls[l0].kind = kind::FOOTDEF;
                         let line = &text[r.start..line_end(l0)];
                         if let Some(colon) = line.find("]:") {
                             spans.push(Span { start: r.start, end: r.start + colon + 2, style: style::MARKER | style::FOOTNOTE, reveal: r.start..line_end(l0) });
+                            let body = &text[r.start + colon + 2..r.end.max(line_end(l0))];
+                            let at = r.start + colon + 2 + body.bytes().take_while(|&c| c == b' ' || c == b'\t').count();
+                            let shown = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+                            footnotes.push((r.start..r.start + colon + 2, label.to_lowercase(), Some((shown.chars().take(600).collect::<String>(), at))));
                         }
                     }
                     _ => {}
@@ -533,8 +549,9 @@ pub fn analyze(text: &str) -> Analysis {
                 spans.push(Span { start: r.start, end: r.end, style: style::HTML, reveal: r.clone() });
                 excluded.push(r);
             }
-            Event::FootnoteReference(_) => {
+            Event::FootnoteReference(label) => {
                 mark_child(&mut stack, &r);
+                footnotes.push((r.clone(), label.to_lowercase(), None));
                 spans.push(Span { start: r.start, end: r.end, style: style::FOOTNOTE | style::SUPERSCRIPT, reveal: r.clone() });
                 spans.push(Span { start: r.start, end: (r.start + 2).min(r.end), style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
                 spans.push(Span { start: r.end.saturating_sub(1), end: r.end, style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
@@ -695,6 +712,11 @@ pub fn analyze(text: &str) -> Analysis {
         out.links.push(LinkRef { start: map.u16(text, r.start), end: map.u16(text, r.end), target, wiki, embed });
     }
     out.links.sort_by_key(|l| l.start);
+    for (r, label, def) in footnotes {
+        let def = def.map(|(t, at)| (t, map.u16(text, at)));
+        out.footnotes.push(Footnote { start: map.u16(text, r.start), end: map.u16(text, r.end), label, def });
+    }
+    out.footnotes.sort_by_key(|f| f.start);
     let (w, c) = count_words(text);
     out.words = w;
     out.chars = c;
@@ -751,11 +773,7 @@ fn link_spans(
     if close >= r.end {
         return;
     }
-    let tail = &text[close..r.end];
-    let dest = tail
-        .strip_prefix("](")
-        .map(|d| d.trim_end_matches(')').split_whitespace().next().unwrap_or("").trim_matches(|c| c == '<' || c == '>').to_string())
-        .unwrap_or_default();
+    let dest = crate::link::parse(src).map(|p| p.target).unwrap_or_default();
     spans.push(Span { start: r.start, end: open, style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
     spans.push(Span { start: close, end: close + 1, style: style::MARKER | style::COLLAPSE, reveal: r.clone() });
     if close + 1 < r.end {

@@ -32,7 +32,13 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 - Bullet, numbered and task lists (click a checkbox to toggle it).
 - Blockquotes, callouts (`> [!note]` and the other Obsidian types), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
 
-**Links.** Click a link to follow it (Ctrl+click in Source mode). Wikilinks resolve the way Obsidian resolves them:
+**Right-click.** Cut, copy and paste, formatting, paragraph styles and links, for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
+
+**Footnotes.** Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
+
+**Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
+
+Wikilinks resolve the way Obsidian resolves them:
 1. the same folder,
 2. the vault root (the nearest folder above the note that contains `.obsidian/`),
 3. the vault's attachment folder,
@@ -97,6 +103,7 @@ Settings live in `~/.config/varbdawn/config.toml`.
 ```
 src/md/        markdown analysis → per-line styles (pulldown-cmark + Obsidian syntax)
 src/text.rs    text mirror and undo/redo (QTextDocument's own undo is off)
+src/link.rs    taking links apart and rebuilding them (link editor)
 src/edit.rs    smart editing (lists, indent, pairs, wraps, links, tasks)
 src/doc.rs     byte-exact load/save, atomic writes
 src/vault.rs   .obsidian vault detection and link resolution
