@@ -53,6 +53,7 @@ Item {
         QQC2.MenuSeparator {}
         QQC2.MenuItem { text: "Find…"; icon.name: "edit-find"; onTriggered: root.win.openFind(false) }
         QQC2.MenuItem { text: "Replace…"; icon.name: "edit-find-replace"; onTriggered: root.win.openFind(true) }
+        QQC2.MenuItem { text: "Insert markup…"; icon.name: "insert-text"; onTriggered: root.win.openMarkup() }
         QQC2.Menu {
             id: outlineMenu
             title: "Outline"

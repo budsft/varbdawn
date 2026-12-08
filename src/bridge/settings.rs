@@ -15,7 +15,9 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(i32, theme)]
+        #[qproperty(QString, palette)]
         #[qproperty(f64, font_size)]
+        #[qproperty(f64, zoom)]
         #[qproperty(QString, font_family)]
         #[qproperty(bool, readable_line_length)]
         #[qproperty(f64, line_width)]
@@ -32,6 +34,8 @@ pub mod qobject {
         #[qproperty(i32, window_width)]
         #[qproperty(i32, window_height)]
         #[qproperty(QStringList, recent)]
+        /// `palette/dark|light/element=#rrggbb`
+        #[qproperty(QStringList, colors)]
         type Settings = super::SettingsRust;
 
         /// Write the current values to disk.
@@ -58,7 +62,9 @@ use crate::config::{self, Config};
 
 pub struct SettingsRust {
     theme: i32,
+    palette: QString,
     font_size: f64,
+    zoom: f64,
     font_family: QString,
     readable_line_length: bool,
     line_width: f64,
@@ -75,6 +81,7 @@ pub struct SettingsRust {
     window_width: i32,
     window_height: i32,
     recent: QStringList,
+    colors: QStringList,
 }
 
 impl From<&Config> for SettingsRust {
@@ -83,9 +90,15 @@ impl From<&Config> for SettingsRust {
         for r in &c.recent {
             recent.append(QString::from(r.as_str()));
         }
+        let mut colors = QStringList::default();
+        for (k, v) in &c.colors {
+            colors.append(QString::from(format!("{k}={v}").as_str()));
+        }
         Self {
             theme: c.theme,
+            palette: QString::from(c.palette.as_str()),
             font_size: c.font_size,
+            zoom: if c.zoom.is_finite() { c.zoom.clamp(0.5, 3.0) } else { 1.0 },
             font_family: QString::from(c.font_family.as_str()),
             readable_line_length: c.readable_line_length,
             line_width: c.line_width,
@@ -102,6 +115,7 @@ impl From<&Config> for SettingsRust {
             window_width: c.window_width,
             window_height: c.window_height,
             recent,
+            colors,
         }
     }
 }
@@ -115,9 +129,15 @@ impl Default for SettingsRust {
 impl SettingsRust {
     fn to_config(&self) -> Config {
         let recent = (0..self.recent.len()).filter_map(|i| self.recent.get(i)).map(|s| s.to_string()).collect();
+        let colors = (0..self.colors.len())
+            .filter_map(|i| self.colors.get(i))
+            .filter_map(|s| s.to_string().split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect();
         Config {
             theme: self.theme,
+            palette: self.palette.to_string(),
             font_size: self.font_size,
+            zoom: self.zoom,
             font_family: self.font_family.to_string(),
             readable_line_length: self.readable_line_length,
             line_width: self.line_width,
@@ -134,6 +154,7 @@ impl SettingsRust {
             window_width: self.window_width,
             window_height: self.window_height,
             recent,
+            colors,
         }
     }
 }
@@ -146,6 +167,8 @@ impl qobject::Settings {
     fn reset(mut self: Pin<&mut Self>) {
         let d = Config::default();
         self.as_mut().set_theme(d.theme);
+        self.as_mut().set_palette(QString::from(d.palette.as_str()));
+        self.as_mut().set_colors(QStringList::default());
         self.as_mut().set_font_size(d.font_size);
         self.as_mut().set_font_family(QString::from(d.font_family.as_str()));
         self.as_mut().set_readable_line_length(d.readable_line_length);

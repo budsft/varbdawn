@@ -4,8 +4,10 @@ A small, fast markdown editor for Linux (KDE Plasma / Arch first), written in Ru
 It edits one note per window and is meant to be opened from a file manager such as Dolphin. It has no vault browser, graph or plugins.
 Notes look like they do in Obsidian's Live Preview, and Obsidian syntax works.
 
-The window holds only the text. When windowed it is frameless with rounded corners. Three controls fade in when the pointer is near them:
-- a dotted pill at the top middle to drag the window (double-click maximizes),
+The window holds only the text. When windowed it is frameless with rounded corners. Controls fade in when the pointer is near them:
+- a pill with the app icon at the top middle to drag the window (double-click maximizes),
+- at the left edge, the note's outline (click to jump), recent notes and the word count,
+- at the right edge, formatting, view mode, zoom, find and colours,
 - a round ✕ at the top right,
 - a round ⋯ menu at the bottom left: new, open, recent, save as, show in folder, find/replace, outline, view mode, fullscreen, always on top, settings, and word and character counts.
 
@@ -14,8 +16,15 @@ Drag any window edge to resize.
 ## Editing
 
 **Live Preview.** Typing `#`, `**`, `- `, `- [ ] `, `> ` and so on formats the text right away. The markup is hidden unless the cursor is inside that element.
+One click shows an element's markup and clicking elsewhere hides it again. Code blocks keep their size either way.
 - **Ctrl+E** switches to Reading view.
 - **Ctrl+Shift+E** switches to Source mode.
+
+**Markup list.** **Ctrl+/** (or F1, or + in the right pane) lists everything you can type here. Type to search; click an entry or press Enter to insert it at the cursor or around the selection.
+
+**Zoom.** **Ctrl+wheel**, Ctrl+= and Ctrl+- scale the text, its spacing and the line width together, so lines keep their breaks until the column fills the window. Ctrl+0 goes back to 100 %. Each window has its own zoom; new ones start with the last used. The font size in the settings stays the 100 % size.
+
+**Colours.** Settings → Colours has seven colour themes (Obsidian, Obsidian Vivid, Varbdawn, Catppuccin, Rosé Pine, Nord, Gruvbox), each for light and dark. Any element (each heading level, bold, italic, code, quotes, links, tags, …) can be recoloured on top of a theme; the changes are kept per theme and separately for light and dark.
 
 **Rendered syntax:**
 - Headings, bold, italic, strikethrough, `==highlight==` and inline code.
@@ -76,9 +85,9 @@ xdg-mime default varbdawn.desktop text/markdown
 
 ```sh
 cargo test --release              # parser, undo, editing helpers, file round-trips, vault links
-./target/release/varbdawn --selftest              # edits through the real TextEdit; checks mirror + undo
+./target/release/varbdawn --selftest              # edits, clicks, zoom, panes through the real window (needs QtTest, part of qt6-declarative)
 ./target/release/varbdawn --bench FILE.md         # first-frame time
-./target/release/varbdawn --screenshot out.png [--show-chrome] FILE.md
+./target/release/varbdawn --screenshot out.png [--show-chrome] [--show=markup|colors] FILE.md
 ```
 
 Settings live in `~/.config/varbdawn/config.toml`.

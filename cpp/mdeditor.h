@@ -14,6 +14,8 @@
 
 struct Engine; // Rust (src/engine.rs)
 struct EditResult;
+struct LineInfo;
+struct Seg;
 class QTextDocument;
 class QTextBlock;
 
@@ -32,6 +34,9 @@ class MdEditor : public QObject
     Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition NOTIFY cursorPositionChanged)
     Q_PROPERTY(int selectionStart READ selectionStart WRITE setSelectionStart NOTIFY selectionChanged)
     Q_PROPERTY(int selectionEnd READ selectionEnd WRITE setSelectionEnd NOTIFY selectionChanged)
+    /// The mouse button is down in the text. Markup is shown and hidden only
+    /// after the release, so text never shifts under the pointer.
+    Q_PROPERTY(bool pointerDown READ pointerDown WRITE setPointerDown NOTIFY pointerDownChanged)
     /// 0 = Live Preview, 1 = Source, 2 = Reading.
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(QVariantMap theme READ theme WRITE setTheme NOTIFY themeChanged)
@@ -72,6 +77,8 @@ public:
     void setSelectionStart(int p);
     int selectionEnd() const { return m_selEnd; }
     void setSelectionEnd(int p);
+    bool pointerDown() const { return m_pointerDown; }
+    void setPointerDown(bool down);
     int mode() const { return m_mode; }
     void setMode(int m);
     QVariantMap theme() const { return m_theme; }
@@ -118,6 +125,13 @@ public:
     Q_INVOKABLE bool key(int key, int modifiers, const QString &text);
     Q_INVOKABLE void paste();
     Q_INVOKABLE void toggleTaskAt(int pos);
+    /// Insert or toggle markup at the cursor / selection. `kind`: "wrap"
+    /// (arg = marker), "line" (arg = line prefix), "inline", "block" and
+    /// "newblock" (arg = template, U+0001 marks the content), "link",
+    /// "footnote", "frontmatter".
+    Q_INVOKABLE bool insertMarkup(const QString &kind, const QString &arg);
+    /// Apply pending block spacing now (so positions can be measured).
+    Q_INVOKABLE void flushLayout();
     /// {found, wiki, embed, start, end, resolved, target}
     Q_INVOKABLE QVariantMap linkAt(int pos) const;
     /// [{level, line, text, position}]
@@ -136,12 +150,15 @@ public:
     /// For --selftest: the engine's text mirror and the document's text.
     Q_INVOKABLE QString mirrorText() const;
     Q_INVOKABLE QString documentText() const;
+    /// For --selftest: `line` as displayed, without its collapsed markers.
+    Q_INVOKABLE QString shownLine(int line) const;
 
 signals:
     void textDocumentChanged();
     void cursorPositionChanged();
     void selectionChanged();
     void modeChanged();
+    void pointerDownChanged();
     void themeChanged();
     void viewportChanged();
     void autosaveChanged();
@@ -160,10 +177,15 @@ signals:
 private:
     void onContentsChange(int pos, int removed, int added);
     void analyzeAndFormat();
-    /// Apply layout formats to blocks whose hash changed (or all when
-    /// `force`). Must not edit the document (safe inside contentsChange).
-    void applyLayoutFormats(bool force);
-    void formatBlock(QTextBlock &block, int line, bool revealOnly);
+    /// Apply layout formats to blocks whose hash or revealed markup changed
+    /// (or all when `force`); returns whether any did. Must not edit the
+    /// document (safe inside contentsChange).
+    bool applyLayoutFormats(bool force);
+    void formatBlock(QTextBlock &block, int line);
+    /// Whether the cursor or selection touches the segment's element.
+    bool segRevealed(const LineInfo &li, const Seg &s) const;
+    /// Hash of the revealed segments of `line`; 0 when none are.
+    quint32 revealKey(int line) const;
     /// Block formats (spacing, indents) — edits the document, so deferred.
     void applyBlockFormats();
     void scheduleBlockFormats();
@@ -173,7 +195,10 @@ private:
     void applyResult(const EditResult &r);
     void applyOps(const EditResult &r, bool record);
     void rebuildFormats();
-    QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags) const;
+    /// Reformat everything if the theme changed since the last time.
+    void applyTheme();
+    QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
+                               bool quote) const;
     void markSaved(const QString &err);
     void watchFile();
     void onFileChanged();
@@ -201,14 +226,20 @@ private:
     bool m_loading = false;    // setPlainText of a load / reload
     bool m_replaying = false;  // applying undo/redo ops (not recorded)
 
-    // Lines whose markers are currently revealed by the cursor.
+    // What the displayed markup reflects: the cursor and selection as of the
+    // last updateReveal(), and the lines they cover.
+    bool m_pointerDown = false;
+    int m_revealCursor = 0;
+    int m_revealA = 0;
+    int m_revealB = 0;
     int m_revealLine = -1;
     int m_revealLine2 = -1;
-    quint64 m_revealKey = 0;
 
     QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules;
     QTimer m_blockFmtTimer;
     QTimer m_decoTimer;
+    QTimer m_themeTimer;
+    bool m_themeDirty = false;
     QTimer m_autosaveTimer;
     QTimer m_analyzeTimer;
     QFileSystemWatcher m_watcher;
@@ -221,6 +252,9 @@ private:
     QFont m_font;
     QFont m_mono;
     QColor m_text, m_muted, m_faint, m_accent, m_codeBg, m_highlight, m_tagBg, m_tagText, m_link;
+    QColor m_headingColor[7]; // by level; [0] unused
+    QColor m_bold, m_italic, m_code, m_quote, m_list, m_marker;
+    qreal m_scale = 1; // zoom, for paddings and indents
     qreal m_fontPx = 16;
     mutable QHash<quint64, QTextCharFormat> m_fmtCache;
 };
