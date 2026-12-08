@@ -16,6 +16,7 @@
 #include <QtGui/QTextLayout>
 #include <QtQml/QQmlEngine>
 #include <QtQuick/QQuickImageProvider>
+#include <QtQuick/QQuickItem>
 #include <algorithm>
 #include <cmath>
 
@@ -167,6 +168,11 @@ void MdEditor::setTextDocument(QQuickTextDocument *d)
         // We own undo (see src/text.rs); block formats would otherwise be
         // undo steps and clear the redo stack.
         m_doc->setUndoRedoEnabled(false);
+        // Draw only the text near the viewport. TextEdit turns this on itself
+        // when a long text is set as its `text`, but we fill the document
+        // directly; without it every edit rebuilds and redraws the whole note.
+        if (auto *item = qobject_cast<QQuickItem *>(d->parent()))
+            item->setFlag(QQuickItem::ItemObservesViewport);
         connect(m_doc, &QTextDocument::contentsChange, this, &MdEditor::onContentsChange);
         connect(m_doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this,
                 &MdEditor::scheduleDecorations);
