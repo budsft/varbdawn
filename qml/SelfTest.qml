@@ -53,6 +53,7 @@ Item {
         win.zoom = 1;
         Settings.palette = "obsidian";
         Settings.colors = [];
+        longNote(); // first: setting edit.text changes how TextEdit draws
         edit.text = "";
         md.undo(); md.undo(); // nothing to undo is fine
         synced("empty");
@@ -387,6 +388,92 @@ Item {
             mouse.wait(450);
         }
         check("screen matches the formats", bad === 0, bad + " of 60 clicks left stale text");
+    }
+
+    // Only the part of a long note near the viewport is drawn. Wherever the
+    // view goes, every line in it must be there and up to date.
+    function longNote() {
+        let text = "";
+        for (let i = 0; i < 700; i++)
+            text += ["## Heading " + i, "Some **bold** and `code` words, long enough to wrap onto a second line when the column is narrow, number " + i,
+                     "- item " + i, "> quote " + i, "```\nlet a = " + i + ";\n```", ""][i % 6] + "\n";
+        edit.insert(0, text);
+        const w = win.width;
+        const grab = () => { edit.cursorVisible = false; mouse.wait(60); return mouse.grabImage(win.contentItem); };
+        const bottom = () => Math.max(0, flick.contentHeight - flick.height);
+        // Visible lines without any ink.
+        const blank = (img) => {
+            const missing = [], doc = md.documentText();
+            for (let y = flick.contentY + 20; y < flick.contentY + flick.height - 40; y += 12) {
+                const pos = edit.positionAt(0, y - edit.y), r = edit.positionToRectangle(pos);
+                const end = doc.indexOf("\n", pos), top = flick.y + edit.y + r.y - flick.contentY;
+                if (end <= pos || !/[a-z]{3}/.test(doc.slice(pos, end)) || missing.includes(pos) || top < flick.y + 4 || top + r.height > flick.y + flick.height - 4)
+                    continue;
+                const x0 = Math.round(flick.x + edit.x + r.x), y0 = Math.round(top + r.height / 2), back = String(img.pixel(x0 + 2, Math.round(top) + 1));
+                let ink = false;
+                for (let x = x0; x < x0 + 120 && !ink; x++)
+                    for (let dy = -4; dy <= 4 && !ink; dy += 2)
+                        ink = String(img.pixel(x, y0 + dy)) !== back;
+                if (!ink)
+                    missing.push(pos);
+            }
+            return missing;
+        };
+        const same = (name) => {
+            const now = grab(), gone = blank(now);
+            edit.color = "#010203"; // marks every text node dirty
+            edit.color = Qt.binding(() => theme.text);
+            check("long note: " + name, gone.length === 0 && now.equals(grab()), gone.length + " lines missing at " + Math.round(flick.contentY));
+        };
+        mouse.mouseMove(win.contentItem, win.width / 2, win.height - 60);
+        mouse.wait(1500); // the block formats and hover controls settle
+        same("end, after inserting");
+        edit.opacity = 0;
+        check("long note: missing lines are noticed", blank(grab()).length > 5);
+        edit.opacity = 1;
+        for (const f of [0, 0.5, 0.93, 0.2, 1, 0]) {
+            flick.contentY = Math.round(bottom() * f);
+            same("jump to " + f * 100 + " %");
+        }
+        for (let i = 0; i < 40; i++) {
+            flick.contentY += 90;
+            mouse.wait(5);
+        }
+        same("scrolled down in steps");
+        for (let i = 0; i < 25; i++) {
+            flick.contentY -= 90;
+            mouse.wait(5);
+        }
+        same("scrolled back up");
+        edit.selectAll();
+        flick.contentY = Math.round(bottom() * 0.4);
+        same("everything selected");
+        edit.select(0, 0);
+        flick.contentY = Math.round(bottom() * 0.6);
+        same("deselected");
+        win.goTo(text.indexOf("## Heading 300"));
+        typeText("new **words** ");
+        same("typed in the middle");
+        edit.insert(0, "\n\n\n");
+        edit.remove(0, 3);
+        flick.contentY = bottom();
+        same("edited at the top, seen at the end");
+        md.undo();
+        same("undo");
+        win.setZoom(1.5);
+        mouse.wait(2500); // the zoom level fades out
+        same("zoomed");
+        win.setZoom(1);
+        mouse.wait(2500);
+        win.width = w - 260;
+        mouse.wait(100);
+        flick.contentY = Math.round(bottom() * 0.7);
+        same("narrower window");
+        win.width = w;
+        mouse.wait(100);
+        for (let n = 0; md.canUndo && n < 100; n++)
+            md.undo();
+        check("long note: undone", md.documentText() === "", md.documentText().length);
     }
 
     /// Centre of the character at `pos`, in edit coordinates.
