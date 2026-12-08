@@ -368,14 +368,25 @@ pub fn toggle_wrap(text: &[u16], cursor: usize, anchor: usize, marker: &str) -> 
             b += 1;
         }
     }
+    // `*`, `**` and `***` share a character: `**word**` is bold, not italic.
+    let star = b'*' as u16;
+    let stars_match = |run: usize| match n {
+        1 => run % 2 == 1,
+        _ => run >= n,
+    };
+    let is_stars = m.iter().all(|&c| c == star);
+    let before = text[..a].iter().rev().take_while(|&&c| c == star).count();
+    let after = text[b..].iter().take_while(|&&c| c == star).count();
     // Already wrapped (markers just outside the selection)?
-    if a >= n && b + n <= text.len() && text[a - n..a] == m[..] && text[b..b + n] == m[..] {
+    if a >= n && b + n <= text.len() && text[a - n..a] == m[..] && text[b..b + n] == m[..] && (!is_stars || stars_match(before.min(after))) {
         let ops = vec![Op { pos: b, remove: n, insert: vec![] }, Op { pos: a - n, remove: n, insert: vec![] }];
         let (c, an) = if cursor == anchor { (cursor - n, cursor - n) } else { (cursor - n, anchor - n) };
         return Edit { ops, cursor: c, anchor: an };
     }
     // Selection includes the markers?
-    if b - a >= 2 * n && text[a..a + n] == m[..] && text[b - n..b] == m[..] {
+    let lead = text[a..b].iter().take_while(|&&c| c == star).count();
+    let trail = text[a..b].iter().rev().take_while(|&&c| c == star).count();
+    if b - a >= 2 * n && text[a..a + n] == m[..] && text[b - n..b] == m[..] && (!is_stars || stars_match(lead.min(trail))) {
         let ops = vec![Op { pos: b - n, remove: n, insert: vec![] }, Op { pos: a, remove: n, insert: vec![] }];
         return Edit { ops, cursor: b - 2 * n, anchor: a };
     }
@@ -455,6 +466,184 @@ pub fn toggle_checkbox(text: &[u16], pos: usize) -> Option<Edit> {
     let box_start = ls + p.len - if line.encode_utf16().count() > p.len || line.ends_with(' ') { 4 } else { 3 };
     let ins = if done { " " } else { "x" };
     Some(Edit { ops: vec![replace(box_start + 1, 1, ins)], cursor: pos, anchor: pos })
+}
+
+/// Marks where the content goes in an [`insert_inline`] / [`insert_block`]
+/// template. Two marks enclose default text, which ends up selected.
+const SLOT: char = '\u{1}';
+
+/// (before, default content, after)
+fn split_template(tpl: &str) -> (&str, &str, &str) {
+    let mut p = tpl.splitn(3, SLOT);
+    match (p.next().unwrap_or(""), p.next(), p.next()) {
+        (a, Some(d), Some(c)) => (a, d, c),
+        (a, Some(c), None) => (a, "", c),
+        (a, None, _) => (a, "", ""),
+    }
+}
+
+fn len16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Number of UTF-16 units of a heading marker (`## `) at the start of `s`.
+fn heading_len(s: &str) -> usize {
+    let n = s.bytes().take_while(|&c| c == b'#').count();
+    match s.as_bytes().get(n) {
+        Some(b' ') if (1..=6).contains(&n) => n + 1,
+        None if (1..=6).contains(&n) => n,
+        _ => 0,
+    }
+}
+
+/// Make the selected lines headings, list items, tasks or quotes: `prefix`
+/// is `# `…`###### `, `- `, `1. `, `- [ ] ` or `> `. It replaces another
+/// heading or list marker, and is removed when every line already has it.
+pub fn toggle_line(text: &[u16], cursor: usize, anchor: usize, prefix: &str) -> Edit {
+    let (a, b) = (cursor.min(anchor), cursor.max(anchor));
+    let first = line_bounds(text, a).0;
+    // A selection that ends at the start of a line doesn't include that line.
+    let last = if b > a && text[b - 1] == NL { b - 1 } else { b };
+    let single = !text[first..last.max(first)].contains(&NL);
+    let numbered = prefix.starts_with("1.");
+    // (position, units to replace, the marker there now, usable line?)
+    let mut lines: Vec<(usize, usize, bool)> = Vec::new();
+    let mut pos = first;
+    loop {
+        let (ls, le) = line_bounds(text, pos);
+        let line = s(&text[ls..le]);
+        if single || !line.trim().is_empty() {
+            let p = parse_prefix(&line);
+            if prefix == "> " {
+                let n = if line.starts_with("> ") { 2 } else { usize::from(line.starts_with('>')) };
+                lines.push((ls, n, n > 0));
+            } else {
+                let at = len16(&p.quote) + len16(&p.indent);
+                let (remove, has) = if p.bullet.is_some() {
+                    let has = match prefix {
+                        "- [ ] " => p.task.is_some(),
+                        "- " => p.task.is_none() && p.delim == '\0',
+                        _ => numbered && p.task.is_none() && p.delim != '\0',
+                    };
+                    (p.len - at, has)
+                } else {
+                    let n = heading_len(&line[p.quote.len()..]);
+                    (n, n > 0 && line[p.quote.len()..][..n].trim_end() == prefix.trim_end())
+                };
+                lines.push((ls + at, remove, has));
+            }
+        }
+        if le >= last {
+            break;
+        }
+        pos = le + 1;
+    }
+    let off = !lines.is_empty() && lines.iter().all(|l| l.2);
+    let quote = prefix == "> ";
+    let edits: Vec<(usize, usize, String)> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, &(at, remove, _))| match (off, quote) {
+            (true, _) => (at, remove, String::new()),
+            (false, true) => (at, 0, prefix.to_string()),
+            (false, false) if numbered => (at, remove, format!("{}. ", i + 1)),
+            (false, false) => (at, remove, prefix.to_string()),
+        })
+        .collect();
+    let map = |p: usize| {
+        let mut out = p as isize;
+        for (at, remove, ins) in &edits {
+            if p >= at + remove {
+                out += len16(ins) as isize - *remove as isize;
+            } else if p > *at {
+                out += (at + len16(ins)) as isize - p as isize;
+            }
+        }
+        out.max(0) as usize
+    };
+    let (c, an) = (map(cursor), map(anchor));
+    let ops = edits.iter().rev().map(|(at, remove, ins)| replace(*at, *remove, ins)).collect();
+    Edit { ops, cursor: c, anchor: an }
+}
+
+/// Put the selection into an inline template such as `[[␁]]` or `%%␁%%`.
+pub fn insert_inline(text: &[u16], cursor: usize, anchor: usize, tpl: &str) -> Edit {
+    let (a, b) = (cursor.min(anchor), cursor.max(anchor));
+    let (open, default, close) = split_template(tpl);
+    let sel = s(&text[a..b]);
+    // `#tag` needs a space before it.
+    let gap = if open.starts_with('#') && a > 0 && !matches!(text[a - 1], 0x20 | 0x09 | NL) { " " } else { "" };
+    let body = if sel.is_empty() { default } else { &sel };
+    let ins = format!("{gap}{open}{body}{close}");
+    let start = a + len16(gap) + len16(open);
+    let end = start + len16(body);
+    let (an, c) = if sel.is_empty() { (start, end) } else { (a + len16(&ins), a + len16(&ins)) };
+    Edit { ops: vec![replace(a, b - a, &ins)], cursor: c, anchor: an }
+}
+
+/// Insert a block template (code block, callout, table, …) on lines of its
+/// own. With `wrap`, the selected lines become its content.
+pub fn insert_block(text: &[u16], cursor: usize, anchor: usize, tpl: &str, wrap: bool) -> Edit {
+    let (open, default, close) = split_template(tpl);
+    let (mut a, mut b) = (cursor.min(anchor), cursor.max(anchor));
+    let wrapping = wrap && a != b;
+    if !wrapping {
+        a = cursor;
+        b = cursor;
+    } else if text[b - 1] == NL {
+        b -= 1;
+    }
+    let ls = line_bounds(text, a).0;
+    let le = line_bounds(text, b.max(a)).1;
+    let current = s(&text[ls..le]);
+    let blank = |l: &[u16]| s(l).trim().is_empty();
+    // Replace the line(s), or go below a line that has text.
+    let below = !wrapping && !current.trim().is_empty();
+    let (at, remove) = if below { (le, 0) } else { (ls, le - ls) };
+    let lead = if below {
+        "\n\n"
+    } else if ls > 0 && !blank(&text[line_bounds(text, ls - 1).0..ls - 1]) {
+        "\n" // `---` or a table right under text would mean something else
+    } else {
+        ""
+    };
+    let tail = if le < text.len() && !blank(&text[le + 1..line_bounds(text, le + 1).1]) { "\n" } else { "" };
+    // Content lines repeat what precedes the slot on its line (`> `).
+    let line_prefix = open.rsplit('\n').next().unwrap_or("");
+    let body = if wrapping { current.split('\n').collect::<Vec<_>>().join(&format!("\n{line_prefix}")) } else { default.to_string() };
+    let start = at + len16(lead) + len16(open);
+    let end = start + len16(&body);
+    let ins = format!("{lead}{open}{body}{close}{tail}");
+    Edit { ops: vec![replace(at, remove, &ins)], cursor: end, anchor: if wrapping { end } else { start } }
+}
+
+/// `[^n]` after the cursor or selection and its definition at the end of the
+/// note, where the cursor goes.
+pub fn insert_footnote(text: &[u16], cursor: usize, anchor: usize) -> Edit {
+    let t = s(text);
+    let n = t.split("[^").skip(1).filter_map(|r| r.split(']').next()?.parse::<u32>().ok()).max().unwrap_or(0).saturating_add(1);
+    let at = cursor.max(anchor);
+    let reference = format!("[^{n}]");
+    let newlines = text[at..].iter().rev().take_while(|&&c| c == NL).count();
+    // Definitions sit together; otherwise leave a blank line.
+    let wanted = if t.trim_end_matches('\n').rsplit('\n').next().is_some_and(|l| l.starts_with("[^")) { 1 } else { 2 };
+    let def = format!("{}[^{n}]: ", "\n".repeat(wanted - newlines.min(wanted)));
+    let c = text.len() + len16(&reference) + len16(&def);
+    Edit { ops: vec![replace(text.len(), 0, &def), replace(at, 0, &reference)], cursor: c, anchor: c }
+}
+
+/// Add YAML front matter, or go to the end of what is there.
+pub fn insert_front_matter(text: &[u16]) -> Edit {
+    let t = s(text);
+    if let Some(body) = t.strip_prefix("---\n") {
+        let end = if body.starts_with("---") { Some(0) } else { body.find("\n---") };
+        if let Some(i) = end {
+            let c = 4 + len16(&body[..i]);
+            return Edit { ops: vec![], cursor: c, anchor: c };
+        }
+    }
+    let c = len16("---\ntags: ");
+    Edit { ops: vec![replace(0, 0, "---\ntags: \n---\n")], cursor: c, anchor: c }
 }
 
 #[cfg(test)]
@@ -586,5 +775,68 @@ mod tests {
         assert_eq!(run("- [x] buy|", |t, c| Some(cycle_task(t, c))).unwrap(), "buy|");
         assert_eq!(run("- [ ] a|", |t, c| toggle_checkbox(t, c)).unwrap(), "- [x] a|");
         assert_eq!(run("> - [x] |", |t, c| toggle_checkbox(t, c)).unwrap(), "> - [ ] |");
+    }
+
+    #[test]
+    fn italic_and_bold_combine() {
+        let it = |i: &str| run(i, |t, c| Some(toggle_wrap(t, c, c, "*"))).unwrap();
+        assert_eq!(it("**wo|rd**"), "***wo|rd***");
+        assert_eq!(it("***wo|rd***"), "**wo|rd**");
+        assert_eq!(it("*wo|rd*"), "wo|rd");
+        assert_eq!(run("*wo|rd*", |t, c| Some(toggle_wrap(t, c, c, "**"))).unwrap(), "***wo|rd***");
+    }
+
+    #[test]
+    fn line_prefixes_toggle_and_replace() {
+        let l = |i: &str, p: &str| run(i, |t, c| Some(toggle_line(t, c, c, p))).unwrap();
+        assert_eq!(l("ti|tle", "## "), "## ti|tle");
+        assert_eq!(l("## ti|tle", "## "), "ti|tle");
+        assert_eq!(l("# ti|tle", "### "), "### ti|tle");
+        assert_eq!(l("- it|em", "# "), "# it|em");
+        assert_eq!(l("# it|em", "- "), "- it|em");
+        assert_eq!(l("- it|em", "- [ ] "), "- [ ] it|em");
+        assert_eq!(l("- [x] it|em", "- "), "- it|em");
+        assert_eq!(l("> - q|", "1. "), "> 1. q|");
+        assert_eq!(l("a\n|", "> "), "a\n> |");
+        assert_eq!(l("> é|", "> "), "é|");
+        // Several lines: numbered in order, blank lines skipped, then off.
+        let apply = |src: &str, p: &str| {
+            let t = u(src);
+            let e = toggle_line(&t, t.len(), 0, p);
+            let mut v = t.clone();
+            for op in &e.ops {
+                v.splice(op.pos..op.pos + op.remove, op.insert.iter().copied());
+            }
+            assert!(e.cursor <= v.len() && e.anchor <= v.len());
+            s(&v)
+        };
+        assert_eq!(apply("a\n\nb\nc\n", "1. "), "1. a\n\n2. b\n3. c\n");
+        assert_eq!(apply("1. a\n\n2. b", "1. "), "a\n\nb");
+        assert_eq!(apply("- a\nb", "- "), "- a\n- b");
+    }
+
+    #[test]
+    fn templates() {
+        let i = |x: &str, p: &str| run(x, |t, c| Some(insert_inline(t, c, c, p))).unwrap();
+        assert_eq!(i("a |b", "[[\u{1}]]"), "a [[|]]b");
+        assert_eq!(i("a|", "#\u{1}"), "a #|");
+        let b = |x: &str, p: &str| run(x, |t, c| Some(insert_block(t, c, c, p, true))).unwrap();
+        assert_eq!(b("|", "```\n\u{1}\n```"), "```\n|\n```");
+        assert_eq!(b("te|xt", "```\n\u{1}\n```"), "text\n\n```\n|\n```");
+        assert_eq!(b("text\n|\nnext", "---\n\u{1}"), "text\n\n---\n|\n\nnext");
+        let t = u("one\ntwo\nthree");
+        let e = insert_block(&t, 7, 0, "> [!note] Title\n> \u{1}", true);
+        assert_eq!(s(&e.ops[0].insert), "> [!note] Title\n> one\n> two\n");
+        assert_eq!((e.ops[0].pos, e.ops[0].remove), (0, 7));
+    }
+
+    #[test]
+    fn footnotes_and_front_matter() {
+        let f = |x: &str| run(x, |t, c| Some(insert_footnote(t, c, c))).unwrap();
+        assert_eq!(f("word| more"), "word[^1] more\n\n[^1]: |");
+        assert_eq!(f("a[^1] b|\n\n[^1]: x\n"), "a[^1] b[^2]\n\n[^1]: x\n[^2]: |");
+        let m = |x: &str| run(x, |t, _| Some(insert_front_matter(t))).unwrap();
+        assert_eq!(m("hi|"), "---\ntags: |\n---\nhi");
+        assert_eq!(m("---\na: 1\n---\nhi|"), "---\na: 1|\n---\nhi");
     }
 }

@@ -1,6 +1,7 @@
 //! Persistent settings (~/.config/varbdawn/config.toml).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,7 +9,11 @@ use std::path::PathBuf;
 pub struct Config {
     /// 0 = follow system, 1 = light, 2 = dark.
     pub theme: i32,
+    /// Colour theme: a key of `presets` in qml/Theme.qml.
+    pub palette: String,
     pub font_size: f64,
+    /// Zoom of the last used window (1 = 100 %).
+    pub zoom: f64,
     /// Empty = system default sans-serif.
     pub font_family: String,
     pub readable_line_length: bool,
@@ -27,13 +32,17 @@ pub struct Config {
     pub window_width: i32,
     pub window_height: i32,
     pub recent: Vec<String>,
+    /// Colours changed by the user: `palette/dark|light/element` = `#rrggbb`.
+    pub colors: BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             theme: 0,
+            palette: "obsidian".into(),
             font_size: 16.0,
+            zoom: 1.0,
             font_family: String::new(),
             readable_line_length: true,
             line_width: 700.0,
@@ -50,6 +59,7 @@ impl Default for Config {
             window_width: 860,
             window_height: 960,
             recent: Vec::new(),
+            colors: BTreeMap::new(),
         }
     }
 }

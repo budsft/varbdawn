@@ -34,7 +34,7 @@ Item {
             y: modelData.y
             width: 2
             height: modelData.h
-            color: deco.theme.accent
+            color: deco.theme.bar
         }
     }
 
@@ -55,13 +55,13 @@ Item {
         Rectangle {
             required property var modelData
             // --list-bullet-size: .3em
-            readonly property real d: Math.max(4, Math.round(Settings.fontSize * 0.3))
+            readonly property real d: Math.max(4, Math.round(deco.theme.px * 0.3))
             x: modelData.x - d / 2
             y: modelData.y - d / 2
             width: d
             height: d
             radius: d / 2
-            color: deco.theme.faint
+            color: deco.theme.list
         }
     }
 
@@ -70,7 +70,7 @@ Item {
         Rectangle {
             id: box
             required property var modelData
-            readonly property real s: Math.round(Settings.fontSize * 0.95)
+            readonly property real s: Math.round(deco.theme.px * 0.95)
             x: Math.round(modelData.x)
             y: Math.round(modelData.y - s / 2)
             width: s

@@ -19,7 +19,7 @@ QtObject {
                 }
             }
         }
-        const w = windowComponent.createObject(null, { initialPath: path });
+        const w = windowComponent.createObject(null, { initialPath: path, zoom: Settings.zoom });
         w.visibleChanged.connect(() => {
             if (!w.visible) {
                 windows = windows.filter(x => x !== w);

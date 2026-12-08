@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 // Operation codes for `Engine::smart` (used by cpp/mdeditor.cpp):
 // 0 Enter, 1 Tab, 2 Shift+Tab, 3 Backspace, 4 typed char, 5 bold, 6 italic,
 // 7 strikethrough, 8 highlight, 9 inline code, 10 link, 11 paste,
-// 12 cycle task, 13 toggle checkbox.
+// 12 cycle task, 13 toggle checkbox; with `clip` as the argument: 14 wrap in
+// a marker, 15 line prefix, 16 inline template, 17 block template around the
+// selection, 18 new block; 19 footnote, 20 front matter.
 
 pub struct Engine {
     text: TextModel,
@@ -178,6 +180,13 @@ impl Engine {
             11 => Some(edit::paste(t, cursor, anchor, clip)),
             12 => Some(edit::cycle_task(t, cursor)),
             13 => edit::toggle_checkbox(t, cursor),
+            14 => Some(edit::toggle_wrap(t, cursor, anchor, clip)),
+            15 => Some(edit::toggle_line(t, cursor, anchor, clip)),
+            16 => Some(edit::insert_inline(t, cursor, anchor, clip)),
+            17 => Some(edit::insert_block(t, cursor, anchor, clip, true)),
+            18 => Some(edit::insert_block(t, cursor, anchor, clip, false)),
+            19 => Some(edit::insert_footnote(t, cursor, anchor)),
+            20 => Some(edit::insert_front_matter(t)),
             _ => None,
         })
     }

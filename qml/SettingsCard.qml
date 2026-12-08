@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Varbdawn
@@ -14,7 +15,8 @@ Item {
     required property Theme theme
     property bool opened: false
 
-    function open() {
+    function open(tab) {
+        tabs.currentIndex = tab;
         opened = true;
         forceActiveFocus();
     }
@@ -67,6 +69,7 @@ Item {
                 id: tabs
                 Layout.fillWidth: true
                 QQC2.TabButton { text: "Appearance" }
+                QQC2.TabButton { text: "Colours" }
                 QQC2.TabButton { text: "Editor" }
                 QQC2.TabButton { text: "Keys" }
             }
@@ -79,7 +82,7 @@ Item {
                     Kirigami.FormLayout {
                         width: card.width - 48
                         QQC2.ComboBox {
-                            Kirigami.FormData.label: "Theme:"
+                            Kirigami.FormData.label: "Light or dark:"
                             model: ["Follow system", "Light", "Dark"]
                             currentIndex: Settings.theme
                             onActivated: (i) => Settings.theme = i
@@ -89,6 +92,12 @@ Item {
                             from: 8; to: 40
                             value: Settings.fontSize
                             onValueModified: Settings.fontSize = value
+                        }
+                        QQC2.SpinBox {
+                            Kirigami.FormData.label: "Zoom (%):"
+                            from: 50; to: 300; stepSize: 10
+                            value: Math.round(root.win.zoom * 100)
+                            onValueModified: root.win.setZoom(value / 100)
                         }
                         QQC2.TextField {
                             Kirigami.FormData.label: "Font family:"
@@ -119,6 +128,119 @@ Item {
                             model: ["Live Preview", "Source mode", "Reading view"]
                             currentIndex: Settings.defaultView
                             onActivated: (i) => Settings.defaultView = i
+                        }
+                    }
+                }
+
+                // A colour theme, then single colours on top of it. Changes
+                // are kept per theme and separately for light and dark.
+                QQC2.ScrollView {
+                    contentWidth: availableWidth
+                    ColumnLayout {
+                        width: card.width - 48
+                        spacing: 10
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Repeater {
+                                model: root.theme.presetKeys
+                                Rectangle {
+                                    id: swatch
+                                    required property string modelData
+                                    readonly property var preset: root.theme.presets[modelData]
+                                    readonly property var colors: Object.assign({}, root.theme.presets.obsidian[root.theme.variant], preset[root.theme.variant])
+                                    readonly property bool current: root.theme.paletteKey === modelData
+                                    width: 122
+                                    height: 64
+                                    radius: 8
+                                    color: colors.bg
+                                    border.width: current ? 2 : 1
+                                    border.color: current ? Kirigami.Theme.highlightColor : Qt.rgba(0.5, 0.5, 0.5, 0.4)
+                                    Text {
+                                        x: 10; y: 10
+                                        text: swatch.preset.name
+                                        color: swatch.colors.h1 || swatch.colors.text
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                    }
+                                    Row {
+                                        x: 10; y: 40
+                                        spacing: 5
+                                        Repeater {
+                                            model: ["h2", "h3", "h4", "h5", "bold", "accent"]
+                                            Rectangle {
+                                                required property string modelData
+                                                width: 11; height: 11; radius: 6
+                                                color: swatch.colors[modelData] || swatch.colors.text
+                                            }
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: Settings.palette = swatch.modelData
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                opacity: 0.7
+                                text: "Click a colour to change it in " + root.theme.presets[root.theme.paletteKey].name + " (" + root.theme.variant + ")."
+                            }
+                            QQC2.Button {
+                                text: "Reset all"
+                                icon.name: "edit-undo"
+                                enabled: Object.keys(root.theme.overrides).length > 0
+                                onClicked: root.theme.resetColors()
+                            }
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: card.width > 480 ? 2 : 1
+                            columnSpacing: 20
+                            rowSpacing: 2
+                            Repeater {
+                                model: root.theme.elements
+                                RowLayout {
+                                    id: element
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 30
+                                    spacing: 8
+                                    Rectangle {
+                                        implicitWidth: 34
+                                        implicitHeight: 20
+                                        radius: 5
+                                        color: root.theme.elementColor(element.modelData.key)
+                                        border.color: Qt.rgba(0.5, 0.5, 0.5, 0.5)
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                colorDialog.element = element.modelData.key;
+                                                colorDialog.selectedColor = root.theme.elementColor(element.modelData.key);
+                                                colorDialog.open();
+                                            }
+                                        }
+                                    }
+                                    QQC2.Label { Layout.fillWidth: true; elide: Text.ElideRight; text: element.modelData.label }
+                                    QQC2.ToolButton {
+                                        visible: root.theme.overrides[element.modelData.key] !== undefined
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        icon.name: "edit-undo"
+                                        QQC2.ToolTip.text: "Back to the theme's colour"
+                                        QQC2.ToolTip.visible: hovered
+                                        onClicked: root.theme.setColor(element.modelData.key, "")
+                                    }
+                                    QQC2.Label { text: element.modelData.sample; textFormat: Text.PlainText; font.family: "monospace"; opacity: 0.55 }
+                                }
+                            }
                         }
                     }
                 }
@@ -187,6 +309,7 @@ Item {
                         columnSpacing: 24
                         Repeater {
                             model: [
+                                "Ctrl+/ or F1", "Insert markup (the full list)",
                                 "Ctrl+B / Ctrl+I", "Bold / italic",
                                 "Ctrl+K", "Insert link",
                                 "Ctrl+L", "Cycle checklist item",
@@ -197,7 +320,8 @@ Item {
                                 "Ctrl+F / Ctrl+H", "Find / replace",
                                 "Ctrl+S / Ctrl+Shift+S", "Save / save as",
                                 "Ctrl+N / Ctrl+O", "New note / open",
-                                "Ctrl+= / Ctrl+- / Ctrl+0", "Font size",
+                                "Ctrl+wheel, Ctrl+= / Ctrl+-", "Zoom",
+                                "Ctrl+0", "Zoom back to 100 %",
                                 "Ctrl+,", "Settings",
                                 "F11", "Fullscreen",
                                 "Ctrl+W / Ctrl+Q", "Close window / quit",
@@ -214,5 +338,12 @@ Item {
                 }
             }
         }
+    }
+
+    ColorDialog {
+        id: colorDialog
+        property string element
+        // "#rrggbb": no transparency.
+        onAccepted: root.theme.setColor(element, String(Qt.rgba(selectedColor.r, selectedColor.g, selectedColor.b, 1)))
     }
 }

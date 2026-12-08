@@ -1,4 +1,5 @@
 import QtQuick
+import QtTest
 import Varbdawn
 
 // --selftest: edits through the real TextEdit (as typing would) and smart
@@ -9,6 +10,12 @@ Item {
 
     required property MdEditor md
     required property TextEdit edit
+    required property var win
+    required property Flickable flick
+    required property Theme theme
+    required property Loader outline
+    required property Loader tools
+    required property Loader markup
     property int failures: 0
 
     function check(name, cond, detail) {
@@ -39,6 +46,9 @@ Item {
     Component.onCompleted: Qt.callLater(run)
 
     function run() {
+        win.zoom = 1;
+        Settings.palette = "obsidian";
+        Settings.colors = [];
         edit.text = "";
         md.undo(); md.undo(); // nothing to undo is fine
         synced("empty");
@@ -120,7 +130,253 @@ Item {
         check("backspace one char", md.documentText() === "-", JSON.stringify(md.documentText()));
         synced("backspace");
 
+        stale();
+        clicks();
+        drawn();
+        margins();
+        codeBlock();
+        zoom();
+        panes();
+        markupList();
+        colors();
+
         App.log(failures === 0 ? "SELFTEST PASS" : "SELFTEST FAIL (" + failures + ")");
         Qt.exit(failures === 0 ? 0 : 1);
+    }
+
+    // Real mouse events, to check that one click shows an element's markup
+    // and that clicking elsewhere hides it again.
+    TestCase { id: mouse; when: false }
+    function click(pos, jitter) {
+        const r = edit.positionToRectangle(pos);
+        const x = r.x + 2, y = r.y + r.height / 2;
+        mouse.mousePress(edit, x, y);
+        if (jitter)
+            mouse.mouseMove(edit, x + 1, y, -1, Qt.LeftButton);
+        mouse.mouseRelease(edit, x + (jitter ? 1 : 0), y);
+        mouse.wait(1);
+    }
+    function stale() {
+        const want = (name, line, shown) => check(name, md.shownLine(line) === shown, md.shownLine(line));
+        // Markup that appears without the cursor moving (Delete joins it).
+        edit.text = "ab `x`z` tail words";
+        edit.cursorPosition = 5;
+        mouse.wait(20);
+        edit.remove(6, 8);
+        mouse.wait(20);
+        want("cursor in code", 0, "ab `x` tail words");
+        edit.cursorPosition = 14;
+        mouse.wait(20);
+        want("left code after edit", 0, "ab x tail words");
+        // A selection growing and shrinking over markup on one line.
+        edit.text = "one `two` three **four** five";
+        edit.select(0, 2);
+        mouse.wait(20);
+        want("selection before code", 0, "one two three four five");
+        edit.select(0, 7);
+        mouse.wait(20);
+        want("selection reaches code", 0, "one `two` three four five");
+        edit.select(0, 20);
+        mouse.wait(20);
+        want("selection reaches bold", 0, "one `two` three **four** five");
+        edit.select(0, 2);
+        mouse.wait(20);
+        want("selection shrinks back", 0, "one two three four five");
+        // Second line of a multi-line selection.
+        edit.text = "first\none `two` three";
+        edit.select(0, 8);
+        mouse.wait(20);
+        want("second line untouched", 1, "one two three");
+        edit.select(0, 13);
+        mouse.wait(20);
+        want("second line reached", 1, "one `two` three");
+        edit.select(0, 8);
+        mouse.wait(20);
+        want("second line left", 1, "one two three");
+    }
+    function clicks() {
+        const line = "Some `code` then **bold** and plain words here";
+        for (const jitter of [false, true]) {
+            const j = jitter ? " (jitter)" : "";
+            edit.text = line + "\n\nother `x` line\n\n```\nfenced\n```\nend";
+            mouse.wait(600);
+            const at = (s) => edit.text.indexOf(s);
+            const steps = [
+                ["end", "Some code then bold and plain words here", "other x line"],
+                ["ode`", "Some `code` then bold and plain words here", "other x line"],
+                ["words", "Some code then bold and plain words here", "other x line"],
+                ["old**", "Some code then **bold** and plain words here", "other x line"],
+                ["ode`", "Some `code` then bold and plain words here", "other x line"],
+                ["x`", "Some code then bold and plain words here", "other `x` line"],
+                ["her `x", "Some code then bold and plain words here", "other x line"],
+                ["ode`", "Some `code` then bold and plain words here", "other x line"],
+                ["end", "Some code then bold and plain words here", "other x line"]
+            ];
+            for (const s of steps) {
+                click(at(s[0]), jitter);
+                check("click " + s[0] + j, md.shownLine(0) === s[1] && md.shownLine(2) === s[2] && edit.selectedText === "",
+                      [md.shownLine(0), md.shownLine(2), "cursor " + edit.cursorPosition, "wanted " + at(s[0]), "sel '" + edit.selectedText + "'"].join(" | "));
+                mouse.wait(600); // not a double click
+            }
+        }
+    }
+
+    // Beside and below the text a click still moves the cursor.
+    function margins() {
+        edit.text = "see `code` here\n\nplain\n\nlast line";
+        edit.cursorPosition = 6;
+        mouse.wait(20);
+        check("in code", md.shownLine(0) === "see `code` here", md.shownLine(0));
+        const y = edit.y + edit.positionToRectangle(edit.text.indexOf("plain")).y + 8;
+        mouse.mouseClick(flick, flick.width - 100 < edit.x + edit.width ? edit.x + edit.width + 12 : flick.width - 100, y - flick.contentY);
+        mouse.wait(20);
+        check("click beside the text", md.shownLine(0) === "see code here" && edit.cursorPosition === edit.text.indexOf("plain") + 5, md.shownLine(0) + " cursor " + edit.cursorPosition);
+        edit.cursorPosition = 6;
+        mouse.wait(600);
+        mouse.mouseClick(flick, flick.width / 2, flick.height - 20);
+        mouse.wait(20);
+        check("click below the text", md.shownLine(0) === "see code here" && edit.cursorPosition === edit.length, md.shownLine(0) + " cursor " + edit.cursorPosition);
+    }
+    function codeBlock() {
+        edit.text = "top\n\n```js\ncode\n```\n\nafter";
+        const after = () => edit.positionToRectangle(edit.length).y;
+        edit.cursorPosition = 0;
+        mouse.wait(50);
+        const closed = after();
+        check("fences hidden", md.shownLine(2) === "" && md.shownLine(4) === "", md.shownLine(2));
+        edit.cursorPosition = edit.text.indexOf("code");
+        mouse.wait(50);
+        check("fences shown", md.shownLine(2) === "```js" && md.shownLine(4) === "```", md.shownLine(2));
+        check("code block keeps its size", Math.abs(after() - closed) < 0.5, closed + " vs " + after());
+    }
+    function zoom() {
+        edit.text = Array.from({ length: 200 }, (_, i) => "Line " + i + " with `code` and some words").join("\n\n");
+        mouse.wait(50);
+        flick.contentY = 3000;
+        mouse.wait(20);
+        const y = 300, at = () => edit.positionAt(5, flick.contentY + y - edit.y);
+        const before = at(), px = edit.font.pixelSize, w = edit.width;
+        const t0 = App.elapsedMs();
+        mouse.mouseWheel(flick, 300, y - flick.y, 0, 120, Qt.NoButton, Qt.ControlModifier);
+        App.log("     one zoom step: " + (App.elapsedMs() - t0).toFixed(1) + " ms");
+        mouse.wait(50);
+        check("ctrl+wheel zooms", win.zoom === 1.1 && edit.font.pixelSize > px, win.zoom);
+        check("zoom keeps the place", Math.abs(at() - before) < 60, before + " vs " + at());
+        mouse.mouseWheel(flick, 300, y, 0, -120, Qt.NoButton, Qt.ControlModifier);
+        mouse.wait(50);
+        check("zoom out again", win.zoom === 1 && edit.font.pixelSize === px && edit.width === w, win.zoom);
+        const cy = flick.contentY;
+        mouse.mouseWheel(flick, 300, y, 0, -120);
+        mouse.wait(400);
+        check("plain wheel scrolls", win.zoom === 1 && flick.contentY > cy, flick.contentY + " from " + cy);
+    }
+    function panes() {
+        edit.text = "# One\n\ntext\n\n## Two\n" + "\nmore text\n".repeat(80) + "\n## Three\n\nend" + "\n".repeat(60);
+        flick.contentY = 0;
+        const c = win.contentItem;
+        mouse.mouseMove(c, win.width / 2, win.height / 2);
+        mouse.wait(500);
+        check("panes hidden", !win.nearLeft && !win.nearRight);
+        mouse.mouseMove(c, 15, win.height / 2);
+        mouse.wait(300);
+        check("outline opens at the left", outline.item !== null && outline.item.children[0].visible && outline.item.headings.length === 3);
+        mouse.mouseMove(c, 100, win.height / 2);
+        mouse.wait(500);
+        check("outline stays while pointed at", outline.item.children[0].open);
+        win.goTo(outline.item.headings[2].position);
+        mouse.wait(50);
+        const top = edit.y + edit.positionToRectangle(outline.item.headings[2].position).y - flick.contentY;
+        check("jump to heading", top >= 0 && top < 60, top);
+        mouse.mouseMove(c, win.width / 2 + 60, win.height / 2);
+        mouse.wait(700);
+        check("outline closes", !outline.item.children[0].visible);
+        mouse.mouseMove(c, win.width - 15, win.height / 2);
+        mouse.wait(300);
+        check("tools open at the right", tools.item !== null && tools.item.children[0].visible);
+        mouse.mouseMove(c, win.width / 2, win.height / 2);
+        mouse.wait(700);
+        check("tools close", !tools.item.children[0].visible);
+    }
+    function markupList() {
+        edit.text = "some word here";
+        edit.select(5, 9);
+        win.openMarkup();
+        mouse.wait(200);
+        const list = markup.item;
+        check("list is complete", list.flat.length > 35, list.flat.length);
+        mouse.keyClick("h"); mouse.keyClick("i"); mouse.keyClick("g"); mouse.keyClick("h");
+        mouse.wait(50);
+        check("search", list.flat.length === 1 && list.flat[0].name === "Highlight", list.flat.map(i => i.name).join());
+        mouse.keyClick(Qt.Key_Return);
+        mouse.wait(200);
+        check("enter wraps the selection", edit.text === "some ==word== here" && !list.opened && edit.activeFocus, edit.text);
+        md.undo();
+        check("one undo step", edit.text === "some word here", edit.text);
+        // Every entry works, in every situation, and undoes cleanly.
+        for (const start of ["", "word", "a\nb\n\nc"]) {
+            for (const item of list.flat.length > 35 ? list.flat : list.groups.reduce((a, g) => a.concat(g.items), [])) {
+                for (const all of [false, true]) {
+                    edit.text = start;
+                    if (all) edit.selectAll(); else edit.cursorPosition = edit.length;
+                    win.insertMarkup(item.kind, item.arg);
+                    const after = md.documentText();
+                    const ok = after !== start && md.mirrorText() === after && after.indexOf("\u0001") < 0;
+                    md.undo();
+                    if (!ok || md.documentText() !== start)
+                        check("insert " + item.name, false, JSON.stringify([start, all, after, md.documentText()]));
+                }
+            }
+        }
+        // Click the second entry (Italic).
+        edit.text = "word";
+        edit.cursorPosition = 2;
+        win.openMarkup();
+        mouse.wait(300);
+        const card = list.children[1];
+        mouse.mouseClick(card, card.width * 0.75, 95);
+        mouse.wait(200);
+        check("click inserts", edit.text === "*word*", edit.text);
+    }
+    function colors() {
+        const was = String(theme.elementColor("h1")), bg = String(theme.bg);
+        theme.setColor("h1", "#123456");
+        check("own colour", String(theme.editorTheme.h1) === "#123456", theme.editorTheme.h1);
+        Settings.palette = "nord";
+        check("other themes keep theirs", String(theme.elementColor("h1")) !== "#123456" && String(theme.bg) !== bg);
+        Settings.palette = "obsidian";
+        check("theme remembers it", String(theme.elementColor("h1")) === "#123456");
+        theme.resetColors();
+        check("reset", String(theme.elementColor("h1")) === was && Settings.colors.length === 0);
+    }
+
+    // What is on screen, not just what the formats say: after each click the
+    // window must look the same as after repainting the whole text.
+    function drawn() {
+        edit.text = "# Title with `code`\n\nSome **bold**, *italic*, ==mark== and `inline code` words.\nNext **line** here.\n\n"
+            + "- item `one`\n- item **two**\n\n> quote with **bold**\n\n```js\nlet a = 1;\nlet b = 2;\n```\n\nplain words\n\n---\n\nlast `x` line\n\n```\nsecond\n```\n\nend of note";
+        flick.contentY = 0;
+        edit.cursorVisible = false;
+        edit.cursorPosition = edit.length;
+        mouse.wait(100);
+        const grab = () => { edit.cursorVisible = false; mouse.wait(30); return mouse.grabImage(edit); };
+        const words = ["itle", "ome", "old**,", "talic", "ark==", "nline", "words.", "ine**", "here", "one`", "two", "ote with", "old**\n\n```", "let a", "let b", "lain", "x` line", "ast `", "econd", "nd of"];
+        let seed = 7, bad = 0, last = "";
+        for (let i = 0; i < 60; i++) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            const w = words[Math.floor(seed / 65536) % words.length];
+            const pos = edit.text.indexOf(w);
+            click(pos, false);
+            const now = grab();
+            edit.color = "#010203"; // marks every text node dirty
+            edit.color = Qt.binding(() => theme.text);
+            const full = grab();
+            if (!now.equals(full)) {
+                bad++;
+                App.log("     stale after " + JSON.stringify(last) + " -> " + JSON.stringify(w) + " down=" + md.pointerDown + " sel='" + edit.selectedText + "'");
+            }
+            last = w;
+            mouse.wait(450);
+        }
+        check("screen matches the formats", bad === 0, bad + " of 60 clicks left stale text");
     }
 }
