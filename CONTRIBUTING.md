@@ -11,7 +11,7 @@ without anything private from your notes.
 CI runs these in an Arch container on every pull request. Run them locally first:
 
 ```sh
-shellcheck packaging/*.sh packaging/*/*.sh
+shellcheck packaging/*.sh packaging/*/*.sh tools/*/*.sh
 cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release     # parser, undo, editing helpers, file round-trips, vault links
 ```
@@ -31,6 +31,8 @@ Also useful:
 ./target/release/varbdawn --bench FILE.md         # first-frame time
 ./target/release/varbdawn --screenshot out.png [--show-chrome] [--show=markup|colors] FILE.md
 ```
+
+[`tools/bench/compare.sh`](tools/bench/README.md) compares start time, memory and typing with Obsidian and Logseq.
 
 ## Source layout
 

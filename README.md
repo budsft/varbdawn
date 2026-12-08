@@ -79,22 +79,22 @@ Wikilinks are looked up in this order:
 
 | | varbdawn | Obsidian | Logseq |
 |---|---|---|---|
-| Start, 3 KB note | **0.14 s** | 0.71 s | 2.0 s |
+| Start, 3 KB note | **0.14 s** | 0.77 s | 2.0 s |
 | Start, same size note among 1,000 others | **0.14 s** | 0.79 s | 2.6 s |
-| Start, 200 KB note | **0.30 s** | 0.74 s | 2.2 s |
-| Start, 1 MB note | 0.97 s | **0.73 s** | 2.3 s |
-| Open a second note from outside | **50 ms** | 243 ms | 495 ms |
-| Private memory (USS), 3 KB note | **48 MB** | 310 MB | 504 MB |
-| Private memory, 200 KB note | **52 MB** | 321 MB | 525 MB |
-| Idle CPU (of one core), 3 KB note | **0.2 %** | 1.3 % | 2.6 % |
+| Start, 200 KB note | **0.30 s** | 0.75 s | 2.2 s |
+| Start, 1 MB note | 0.97 s | **0.69 s** | 2.3 s |
+| Open a second note from outside | **49 ms** | 241 ms | 506 ms |
+| Private memory (USS), 3 KB note | **47 MB** | 304 MB | 504 MB |
+| Private memory, 200 KB note | **53 MB** | 313 MB | 522 MB |
+| Idle CPU (of one core), 3 KB note | **0.2 %** | 1.3 % | 2.7 % |
 | Idle CPU, 200 KB note | **0.2 %** | 1.3 % | 1.6 % |
-| Key press → next frame, 3 KB note | **3 ms** | 7 ms | 15 ms |
-| Key press → next frame, 200 KB note | 8 ms | 8 ms | 8 ms |
-| Key press → next frame, 1 MB note | 8 ms | 11 ms | 9 ms |
+| Key press → next frame, 3 KB note | **3 ms** | 6 ms | 14 ms |
+| Key press → next frame, 200 KB note | 8 ms | 8 ms | 9 ms |
+| Key press → next frame, 1 MB note | 14 ms | 12 ms | **8 ms** |
 
 varbdawn re-reads the whole note when it opens or changes, so Obsidian opens very long notes faster. In notes over about 400 KB, new formatting appears after a short delay. Obsidian and Logseq also do much more (vault search, graph, plugins), which is part of what their start time and memory pay for.
 
-Medians, measured in December 2026 on Arch (Ryzen 5 5600X, GTX 1060) with varbdawn 0.1.0, Obsidian 1.15.1 (Arch package) and Logseq 0.10.15 (Flatpak). Each ran in a virtual KWin Wayland session with a fresh profile, no plugins, generated notes and warm caches. "Start" is from launching the program until the note is on screen. Memory and CPU are summed over all of an app's processes, from 15 s after the start. Key presses came 150 ms apart.
+Medians, measured in December 2026 on Arch (Ryzen 5 5600X, GTX 1060) with varbdawn 0.1.0, Obsidian 1.15.1 (Arch package) and Logseq 0.10.15 (Flatpak). Each ran in a virtual KWin Wayland session with a fresh profile, no plugins, generated notes and warm caches. "Start" is from launching the program until the note is on screen. Memory and CPU are summed over all of an app's processes, from 15 s after the start. Key presses came 150 ms apart. Reproduce with [`tools/bench/compare.sh`](tools/bench/README.md).
 
 ## Install
 
