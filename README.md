@@ -75,6 +75,15 @@ Measured on Arch/Plasma Wayland (Ryzen 5 5600X, NVIDIA), release build, opening 
 
 Obsidian runs as several Electron processes and typically takes a few hundred MB.
 
+## Install
+
+The [releases](https://github.com/budsft/varbdawn/releases) have a package for each system, and `SHA256SUMS`:
+
+- **Arch:** `sudo pacman -U varbdawn-X.Y.Z-1-x86_64.pkg.tar.zst`
+- **Debian 13:** `sudo apt install ./varbdawn_X.Y.Z-1.debian13_amd64.deb`. It only installs on Debian 13, because the QML is compiled against that release's exact Qt.
+
+To build and install the current checkout instead: on Arch `cd packaging && makepkg -si` (package `varbdawn-git`), on Debian [`packaging/deb/build.sh`](packaging/deb/build.sh), which lists what it needs.
+
 ## Build & run
 
 ```sh
@@ -83,7 +92,7 @@ cargo build --release
 ./target/release/varbdawn notes/today.md
 ```
 
-Package and install: `cd packaging && makepkg -si`. That installs the binary, `varbdawn.desktop` and the app icon (hicolor theme, from `assets/icons/`), so Dolphin offers varbdawn under "Open With" for `.md` files. To make it the default:
+To make varbdawn the default for `.md` files once it is installed:
 
 ```sh
 xdg-mime default varbdawn.desktop text/markdown
@@ -99,6 +108,17 @@ cargo test --release              # parser, undo, editing helpers, file round-tr
 ```
 
 Settings live in `~/.config/varbdawn/config.toml`.
+
+### Releasing
+
+1. Change `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge that.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`
+
+`release.yml` then checks that the tag matches `Cargo.toml`, runs the tests, builds the Arch package and the `.deb` in clean containers, installs each into another clean container and opens it (`packaging/smoke-test.sh`). Only if all of that works does it publish the release, with the packages, the source archive, `SHA256SUMS` and generated notes. A tag like `v1.2.0-rc.1` makes a pre-release.
+
+Pull requests that change `packaging/` or `release.yml` build and test the packages the same way, without publishing.
+
+`varbdawn-X.Y.Z-aur.tar.gz` has the PKGBUILD and .SRCINFO for the AUR. Publishing there needs a public repository, because the PKGBUILD downloads the source archive from the release.
 
 ## Layout
 

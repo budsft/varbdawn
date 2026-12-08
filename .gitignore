@@ -4,3 +4,7 @@
 /packaging/pkg
 /packaging/src
 /packaging/*.pkg.tar.*
+/packaging/aur/.SRCINFO
+/packaging/aur/pkg
+/packaging/aur/src
+/packaging/aur/*.tar.*

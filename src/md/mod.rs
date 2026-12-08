@@ -5,10 +5,10 @@
 //! style segments in UTF-16 offsets *relative to the line*, which the C++ side
 //! turns into `QTextLayout` formats. Nothing here knows about Qt.
 //!
-//! Parsing is pulldown-cmark (CommonMark + GFM + footnotes + math + wikilinks
-//! + YAML front matter) followed by a line scanner for the Obsidian-only
-//! syntax it doesn't cover: `==highlight==`, `%%comments%%`, `#tags`, bare
-//! URLs and callout headers.
+//! Parsing is pulldown-cmark (CommonMark, GFM, footnotes, math, wikilinks and
+//! YAML front matter) followed by a line scanner for the Obsidian-only syntax
+//! it doesn't cover: `==highlight==`, `%%comments%%`, `#tags`, bare URLs and
+//! callout headers.
 
 pub mod obsidian;
 #[cfg(test)]
@@ -279,7 +279,7 @@ pub fn analyze(text: &str) -> Analysis {
         }
     };
 
-    let mut footnotes: Vec<(Range<usize>, String, Option<(String, usize)>)> = Vec::new();
+    let mut footnotes: Vec<FootnoteRange> = Vec::new();
     for (ev, r) in Parser::new_ext(text, options()).into_offset_iter() {
         match ev {
             Event::Start(tag) => {
@@ -344,7 +344,7 @@ pub fn analyze(text: &str) -> Analysis {
                                 ls[l0].flags |= flag::BLOCK_FIRST;
                                 let fence_char = text[line_bytes[l0]..].trim_start().as_bytes().first().copied();
                                 let last = text[line_bytes[l1]..line_end(l1)].trim_start();
-                                if l1 > l0 && fence_char.is_some_and(|c| last.starts_with(c as char)) && last.trim_start_matches(|ch: char| ch == '`' || ch == '~').trim().is_empty() {
+                                if l1 > l0 && fence_char.is_some_and(|c| last.starts_with(c as char)) && last.trim_start_matches(['`', '~']).trim().is_empty() {
                                     ls[l1].kind = kind::FENCE;
                                 }
                                 ls[l1].flags |= flag::BLOCK_LAST;
@@ -728,10 +728,14 @@ pub fn analyze(text: &str) -> Analysis {
     out
 }
 
+/// A [`Footnote`] in byte offsets: range, label, and a definition's text and
+/// where that starts.
+type FootnoteRange = (Range<usize>, String, Option<(String, usize)>);
+
 /// Footnotes are numbered in the order the text first refers to them,
 /// whatever their labels. A definition nothing refers to has no number and
 /// stays as written.
-fn footnote_spans(footnotes: &[(Range<usize>, String, Option<(String, usize)>)], line_end: impl Fn(usize) -> usize, spans: &mut Vec<Span>) {
+fn footnote_spans(footnotes: &[FootnoteRange], line_end: impl Fn(usize) -> usize, spans: &mut Vec<Span>) {
     let mut numbers: HashMap<&str, u32> = HashMap::new();
     for (_, label, _) in footnotes.iter().filter(|f| f.2.is_none()) {
         let next = numbers.len() as u32 + 1;

@@ -1,0 +1,61 @@
+.TH VARBDAWN 1 "" "varbdawn" "User Commands"
+.SH NAME
+varbdawn \- lightweight, Obsidian\-compatible markdown editor
+.SH SYNOPSIS
+.B varbdawn
+[\fIOPTIONS\fR] [\fIFILE\fR ...]
+.SH DESCRIPTION
+.B varbdawn
+edits markdown notes, one per window, formatted as you type like Obsidian's Live Preview.
+Without a file it opens an empty note. Files open as new windows of an already running varbdawn.
+.PP
+Notes save themselves one second after you stop typing, and when the window loses focus or closes.
+This can be turned off in the settings.
+.PP
+Controls fade in when the pointer is near them: the menu is at the bottom left, the outline at the
+left edge and formatting at the right edge. Right\-click the text for editing commands.
+.SH OPTIONS
+.TP
+.B \-\-standalone
+Don't hand the files to an already running varbdawn.
+.TP
+.B \-\-bench
+Print the time to the first frame and exit.
+.TP
+.BI \-\-screenshot " PATH"
+Save the window to \fIPATH\fR after the first frame and exit. Meant for testing.
+.TP
+.BR \-h ", " \-\-help
+Show a short help.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH KEYS
+.TP
+.B Ctrl+E
+Switch between Live Preview and Reading view.
+.TP
+.B Ctrl+Shift+E
+Switch between Live Preview and Source mode.
+.TP
+.BR Ctrl+/ ", " F1
+List everything that can be typed, to search and insert.
+.TP
+.BR Ctrl+F ", " Ctrl+H
+Find, replace.
+.TP
+.B Ctrl+wheel
+Zoom.
+.PP
+Settings \(-> Keys lists all of them.
+.SH FILES
+.TP
+.I ~/.config/varbdawn/config.toml
+Settings.
+.SH ENVIRONMENT
+.TP
+.B VARBDAWN_KEEP_EGL_VENDORS
+On systems with only NVIDIA graphics varbdawn loads only NVIDIA's EGL library, to start faster.
+Set this to 1 to turn that off.
+.SH SEE ALSO
+https://github.com/budsft/varbdawn

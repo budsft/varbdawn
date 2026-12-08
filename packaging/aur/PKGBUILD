@@ -1,0 +1,53 @@
+# Maintainer: budsft
+#
+# Package of a release, in the form the AUR wants. This is a template: update.sh fills in the
+# version and checksum (release.yml runs it for every tag), so run that before building by hand.
+pkgname=varbdawn
+pkgver=0.1.0
+pkgrel=1
+_version=$pkgver # update.sh writes it out for pre-releases (pkgver can't contain '-')
+pkgdesc="Lightweight, Obsidian-compatible markdown editor (Rust + Qt Quick)"
+arch=('x86_64')
+url="https://github.com/budsft/varbdawn"
+license=('MIT' 'ISC')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' 'qqc2-desktop-style' 'hicolor-icon-theme'
+         'libgcc' 'libstdc++' 'glibc')
+makedepends=('cargo' 'librsvg')
+optdepends=('breeze-icons: icons in the menus')
+conflicts=('varbdawn-git')
+# makepkg's LTO turns the cxx C++ objects into GCC IR the rustc link can't use.
+options=('!lto' '!debug')
+# The release's own source archive: unlike GitHub's generated ones its checksum never changes.
+source=("$url/releases/download/v$_version/varbdawn-$_version.tar.gz")
+sha256sums=('SKIP')
+
+_env() {
+  cd "varbdawn-$_version"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # Keep the build directory out of the binary.
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build"
+  export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$srcdir=/build"
+  export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$srcdir=/build"
+}
+
+prepare() {
+  _env
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  _env
+  cargo build --frozen --release
+}
+
+check() {
+  _env
+  cargo test --frozen --release
+}
+
+package() {
+  _env
+  packaging/install.sh "$pkgdir"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 assets/icons/callouts/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.lucide"
+}

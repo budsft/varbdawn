@@ -1,0 +1,234 @@
+name: Release
+
+# A vX.Y.Z tag builds, tests and publishes the packages. A pull request that touches the packaging
+# builds and tests them too, without publishing anything.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*" # pre-releases, e.g. v1.2.0-rc.1
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/release.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# source + checks -> arch, deb -> smoke tests -> publish
+# Jobs hand over files as workflow artifacts; only `publish` can write to the repository.
+jobs:
+  source:
+    name: Version and source archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check that the tag matches Cargo.toml
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml. Change that (and Cargo.lock) first."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          git archive --prefix="varbdawn-$version/" HEAD | gzip -9n > "dist/varbdawn-$version.tar.gz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-source
+          path: dist/
+          if-no-files-found: error
+
+  checks:
+    if: github.event_name == 'push' # CI runs on pull requests by itself
+    uses: ./.github/workflows/ci.yml
+
+  arch:
+    name: Arch package
+    needs: [source, checks]
+    if: ${{ !cancelled() && needs.source.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.checks.result) }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - name: Install the PKGBUILD's dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git rust librsvg \
+            qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style hicolor-icon-theme
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg-source
+          path: source
+
+      - name: Build
+        run: |
+          useradd --create-home builder # makepkg refuses root
+          chown -R builder: .
+          su builder -c "packaging/aur/update.sh '$VERSION' 'source/varbdawn-$VERSION.tar.gz' && cd packaging/aur && makepkg --noconfirm"
+          mkdir dist
+          cp packaging/aur/*.pkg.tar.zst dist/
+          # What an AUR repository needs.
+          tar -C packaging/aur -czf "dist/varbdawn-$VERSION-aur.tar.gz" PKGBUILD .SRCINFO
+          pacman -Qip dist/*.pkg.tar.zst
+          pacman -Qlp dist/*.pkg.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-arch
+          path: dist/
+          if-no-files-found: error
+
+  arch-smoke:
+    name: Arch package smoke test
+    needs: arch
+    if: ${{ !cancelled() && needs.arch.result == 'success' }}
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg-arch
+          path: dist
+
+      - name: Install into a clean system and open it
+        run: |
+          pacman -Syu --noconfirm
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          packaging/smoke-test.sh shot.png
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshot-arch
+          path: shot.png
+          if-no-files-found: ignore
+
+  deb:
+    name: .deb (${{ matrix.name }})
+    needs: [source, checks]
+    if: ${{ !cancelled() && needs.source.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.checks.result) }}
+    # One package per Debian release, see packaging/deb/build.sh. deb-smoke has the same list.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debian13, image: "debian:trixie" }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 45
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            build-essential dpkg-dev lintian curl ca-certificates git librsvg2-bin \
+            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools
+
+      - name: Install Rust # Debian's is too old; the package doesn't depend on it
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/deb/build.sh dist
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+          lintian --fail-on error --tag-display-limit 0 dist/*.deb
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-deb-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  deb-smoke:
+    name: .deb smoke test (${{ matrix.name }})
+    needs: deb
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debian13, image: "debian:trixie" }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg-deb-${{ matrix.name }}
+          path: dist
+
+      - name: Install into a clean system and open it
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ./dist/*.deb
+          packaging/smoke-test.sh shot.png
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshot-${{ matrix.name }}
+          path: shot.png
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish the release
+    needs: [source, checks, arch-smoke, deb-smoke]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release and upload the packages
+        run: |
+          cd dist
+          # GitHub replaces '~' in file names by '.'; do it first, so that SHA256SUMS matches.
+          for f in *~*; do if [ -e "$f" ]; then mv -v "$f" "${f//\~/.}"; fi; done
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          # Running the workflow again replaces the files.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            flags=(--verify-tag --generate-notes --title "varbdawn $VERSION")
+            case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$TAG" "${flags[@]}"
+          fi
+          gh release upload "$TAG" -- * --clobber

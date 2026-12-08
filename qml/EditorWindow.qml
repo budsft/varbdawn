@@ -299,7 +299,10 @@ Window {
         const ca = Qt.application.arguments.find(a => a.startsWith("--cursor="));
         if (ca)
             Qt.callLater(() => edit.cursorPosition = parseInt(ca.slice(9)));
-        // --show=markup|colors (testing, with --screenshot).
+        // --show=markup|colors|dialogs (testing, with --screenshot). "dialogs"
+        // only loads them, to see that the modules are there.
+        if (Qt.application.arguments.includes("--show=dialogs"))
+            Qt.callLater(win.dialogs);
         if (Qt.application.arguments.includes("--show=markup"))
             Qt.callLater(win.openMarkup);
         if (Qt.application.arguments.includes("--show=colors"))

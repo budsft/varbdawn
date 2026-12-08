@@ -327,7 +327,7 @@ pub fn type_char(text: &[u16], cursor: usize, anchor: usize, ch: u16, prefs: &Pr
         let marker = if ch == b'`' as u16 { "``" } else { "~~" };
         let prefix = before.trim_end_matches(marker);
         if cursor == le && before.ends_with(marker) && prefix.chars().all(|c| c == ' ' || c == '\t' || c == '>')
-            && !prefix.ends_with(ch as u8 as char) && fences_in(text, 0, ls) % 2 == 0
+            && !prefix.ends_with(ch as u8 as char) && fences_in(text, 0, ls).is_multiple_of(2)
         {
             let f = format!("{marker}{}", ch as u8 as char);
             let ins = format!("{}\n{prefix}{f}", ch as u8 as char);
@@ -816,8 +816,8 @@ mod tests {
         assert_eq!(run("buy milk|", |t, c| Some(cycle_task(t, c))).unwrap(), "- [ ] buy milk|");
         assert_eq!(run("- [ ] buy|", |t, c| Some(cycle_task(t, c))).unwrap(), "- [x] buy|");
         assert_eq!(run("- [x] buy|", |t, c| Some(cycle_task(t, c))).unwrap(), "buy|");
-        assert_eq!(run("- [ ] a|", |t, c| toggle_checkbox(t, c)).unwrap(), "- [x] a|");
-        assert_eq!(run("> - [x] |", |t, c| toggle_checkbox(t, c)).unwrap(), "> - [ ] |");
+        assert_eq!(run("- [ ] a|", toggle_checkbox).unwrap(), "- [x] a|");
+        assert_eq!(run("> - [x] |", toggle_checkbox).unwrap(), "> - [ ] |");
     }
 
     #[test]
