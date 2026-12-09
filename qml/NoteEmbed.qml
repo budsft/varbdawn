@@ -125,6 +125,11 @@ Item {
             fontFamily: text.font.family
         }
         Loader {
+            readonly property bool needed: md.hasTables
+            anchors.fill: parent
+            onNeededChanged: if (needed && !item) setSource("Tables.qml", { md: md, theme: root.theme, editor: text })
+        }
+        Loader {
             readonly property bool needed: md.embeds.length > 0
             anchors.fill: parent
             onNeededChanged: if (needed && !item) setSource("Embeds.qml", { md: md, theme: root.theme, editor: text })

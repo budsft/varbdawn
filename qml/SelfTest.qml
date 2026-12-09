@@ -150,6 +150,7 @@ Item {
         contextMenu();
         insertMenu();
         calloutTypes();
+        tables();
         embeds();
 
         App.log(failures === 0 ? "SELFTEST PASS" : "SELFTEST FAIL (" + failures + ")");
@@ -476,6 +477,169 @@ Item {
         for (let n = 0; md.canUndo && n < 100; n++)
             md.undo();
         check("long note: undone", md.documentText() === "", md.documentText().length);
+    }
+
+    function press(k, mods) {
+        mouse.keyClick(k, mods || Qt.NoModifier);
+        mouse.wait(30);
+    }
+    function tables() {
+        const text = "top\n\n| Name | Price | Note |\n|---|--:|---|\n| Apple | 1 | **good** |\n| Pear and more | 300 | x |\n\nend";
+        const at = (s, from) => edit.text.indexOf(s, from || 0), x = pos => edit.positionToRectangle(pos).x, y = pos => edit.positionToRectangle(pos).y;
+        const near = (a, b) => Math.abs(a - b) < 1.5;
+        const here = (name, pos) => check(name, edit.cursorPosition === pos, edit.cursorPosition + " instead of " + pos);
+        reset(text, 0);
+        check("table: pipes hidden", md.shownLine(2) === "NamePriceNote" && md.shownLine(3) === "" && md.shownLine(4) === "Apple1good", md.shownLine(4));
+        check("table: columns line up", near(x(at("Note")), x(at("**good"))) && near(x(at("Note")), x(at("x |"))) && x(at("Note")) > x(at("Price")) + 40, [x(at("Note")), x(at("**good")), x(at("x |"))]);
+        check("table: right aligned", near(x(at("Price") + 5), x(at("1 |") + 1)) && near(x(at("Price") + 5), x(at("300") + 3)), [x(at("Price") + 5), x(at("1 |") + 1), x(at("300") + 3)]);
+        check("table: no room for the delimiter row", y(at("Apple")) - y(at("Name")) < 40, y(at("Apple")) - y(at("Name")));
+        check("table: grid", md.hasTables && md.tableDrawingLines() === 8, md.tableDrawingLines());
+
+        edit.select(at("Price"), at("300"));
+        mouse.wait(60);
+        check("table: a selection leaves the delimiter row hidden", md.shownLine(3) === "", md.shownLine(3));
+        edit.cursorPosition = at("--:");
+        mouse.wait(60);
+        check("table: the cursor in it shows it", md.shownLine(3) === "|---|--:|---|", md.shownLine(3));
+        reset("| a | b |\n|---|---|\n| c | d |", 0);
+        check("table on the first line", md.tableDrawingLines() === 6, md.tableDrawingLines());
+        reset(text, 0);
+
+        // The cursor goes from cell to cell.
+        edit.cursorPosition = at("Name") + 4;
+        mouse.wait(30);
+        press(Qt.Key_Right);
+        here("right: next cell", at("Price"));
+        press(Qt.Key_Left);
+        here("left: back", at("Name") + 4);
+        press(Qt.Key_End);
+        here("end: last cell", at("Note") + 4);
+        press(Qt.Key_Right);
+        here("right: next row", at("Apple"));
+        press(Qt.Key_Left);
+        here("left: previous row", at("Note") + 4);
+        press(Qt.Key_Home);
+        here("home: first cell", at("Name"));
+        press(Qt.Key_Left);
+        here("left: out of the table", at("\n| Name"));
+        press(Qt.Key_Right);
+        here("right: into the table", at("Name"));
+        edit.cursorPosition = at("Price") + 5;
+        mouse.wait(30);
+        press(Qt.Key_Down);
+        here("down: same column", at("1 |") + 1);
+        press(Qt.Key_Down);
+        here("down again", at("300") + 3);
+        press(Qt.Key_Up);
+        press(Qt.Key_Up);
+        here("up", at("Price") + 5);
+        press(Qt.Key_Tab);
+        here("tab", at("Note") + 4);
+        press(Qt.Key_Tab);
+        here("tab: next row", at("Apple") + 5);
+        press(Qt.Key_Return);
+        here("enter: cell below", at("more") + 4);
+        check("moving changed nothing", edit.text === text, JSON.stringify(edit.text));
+
+        // Typing.
+        const before = edit.cursorRectangle.x;
+        mouse.keyClick(" ");
+        mouse.wait(30);
+        check("a space shows while typing", edit.cursorRectangle.x > before + 2 && edit.text.includes("more  |"), edit.cursorRectangle.x + " vs " + before);
+        for (const ch of "words")
+            mouse.keyClick(ch);
+        mouse.wait(30);
+        check("typed into the cell", edit.text.includes("| Pear and more words | 300 |"), JSON.stringify(edit.text));
+        check("columns follow", near(x(at("Note")), x(at("x |"))) && near(x(at("Note")), x(at("**good"))));
+        synced("table typing");
+        edit.cursorPosition = at("300");
+        mouse.wait(30);
+        press(Qt.Key_Backspace);
+        check("backspace keeps the cells apart", edit.text.includes("words | 300 |"), JSON.stringify(edit.text));
+        edit.cursorPosition = at("x |") + 1;
+        mouse.wait(30);
+        press(Qt.Key_Tab);
+        for (const ch of "| a | b")
+            mouse.keyClick(ch);
+        mouse.wait(30);
+        check("typing a row as written", /\| x \|\n\| +a +\| +b +\| +\|\n\nend/.test(edit.text), JSON.stringify(edit.text));
+        press(Qt.Key_Return);
+        press(Qt.Key_Return);
+        check("an empty row ends the table", /b +\| +\|\n\n\n\nend/.test(edit.text) && md.tableAt(edit.cursorPosition).found === false, JSON.stringify(edit.text));
+        synced("table rows");
+        for (let n = 0; edit.text !== text && md.canUndo && n < 50; n++)
+            md.undo();
+        check("undone", edit.text === text, JSON.stringify(edit.text));
+
+        // Clicks beside the text of a cell.
+        reset(text, 0);
+        const p = edit.positionToRectangle(at("Apple") + 5);
+        mouse.mouseClick(edit, p.x + 40, p.y + 12);
+        mouse.wait(60);
+        here("click behind a cell's text", at("Apple") + 5);
+        mouse.wait(500);
+        const q = edit.positionToRectangle(at("1 |"));
+        mouse.mouseClick(edit, q.x - 12, q.y + 12);
+        mouse.wait(60);
+        here("click before a cell's text", at("1 |"));
+
+        // What is on screen is what a full repaint shows.
+        const grab = () => { edit.cursorVisible = false; mouse.wait(40); return mouse.grabImage(edit); };
+        for (const s of ["**good", "more", "Price", "end"]) {
+            edit.cursorPosition = at(s) + 3;
+            mouse.wait(40);
+            const now = grab();
+            edit.color = "#010203";
+            edit.color = Qt.binding(() => theme.text);
+            check("table drawn, cursor in " + s, now.equals(grab()));
+        }
+
+        // A row that needs more than one line.
+        const wide = "top\n\n| A | B |\n|---|---|\n| first | " + "many words ".repeat(20) + "[site](https://x.org/wide) last |\n| s | t |\n\nend";
+        reset(wide, 0);
+        check("wide row is drawn", md.shownLine(4) === "" && y(at("s |")) - y(at("first")) > 55, md.shownLine(4) + " " + (y(at("s |")) - y(at("first"))));
+        const ys = y(at("first")) + 12;
+        check("drawn text is found", md.cellAt(12, ys).pos === at("first") && md.cellAt(12, ys).on, JSON.stringify(md.cellAt(12, ys)));
+        let link = null;
+        for (let cy = ys; cy < ys + 90 && !link; cy += 12)
+            for (let cx = 60; cx < edit.width - 5 && !link; cx += 8)
+                if (win.hitAt(cx, cy))
+                    link = Qt.point(cx + 4, cy);
+        check("link in a drawn cell", link !== null && win.hitAt(link.x, link.y).target === "https://x.org/wide");
+        mouse.mouseClick(edit, link.x, link.y);
+        mouse.wait(60);
+        check("a click opens it", edit.cursorPosition === 0 && md.shownLine(4) === "", edit.cursorPosition);
+        mouse.wait(500);
+        mouse.mouseClick(edit, 150, ys + 24);
+        mouse.wait(80);
+        check("click shows the row's source", md.shownLine(4).startsWith("| first | many words") && edit.cursorPosition > at("many") && edit.cursorPosition < at("[site]"), edit.cursorPosition + md.shownLine(4));
+        edit.cursorPosition = 0;
+        mouse.wait(80);
+        check("and leaving draws it again", md.shownLine(4) === "");
+        win.setMode(1);
+        mouse.wait(60);
+        check("no grid in source mode", !md.hasTables && md.shownLine(3) === "|---|---|" && md.tableDrawingLines() === 0, md.tableDrawingLines());
+        win.setMode(2);
+        mouse.wait(60);
+        check("grid in reading view", md.hasTables && md.shownLine(5) === "st", md.shownLine(5));
+        win.setMode(0);
+
+        // The menu.
+        const menu = (what, name) => {
+            reset(text, 0);
+            clickAt(at(what) + 1, Qt.RightButton);
+            mouse.wait(250);
+            choose(name);
+        };
+        menu("Price", "Add column to the right");
+        check("menu: column", edit.text.includes("| Name | Price |     | Note |\n|---|--:| --- |---|\n"), JSON.stringify(edit.text));
+        synced("table column");
+        menu("Apple", "Delete row");
+        check("menu: delete row", !edit.text.includes("Apple") && edit.text.includes("--:|---|\n| Pear"), JSON.stringify(edit.text));
+        menu("Note", "Centre");
+        check("menu: align", edit.text.includes("|---|--:|:-:|"), JSON.stringify(edit.text));
+        md.undo();
+        check("menu: undo", edit.text === text, JSON.stringify(edit.text));
     }
 
     // Pictures and notes in the text. Writes its files to the runtime folder.

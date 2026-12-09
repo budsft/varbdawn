@@ -13,7 +13,9 @@
 #include <QtGui/QTextCharFormat>
 #include <QtQml/qqmlregistration.h>
 #include <QtQuick/QQuickTextDocument>
+#include <QtGui/QTextLayout>
 #include <cmath>
+#include <memory>
 #include <utility>
 
 namespace rust {
@@ -85,6 +87,8 @@ class MdEditor : public QObject
     /// w, h, id, source, turned, path, section, name, start, end}. One that
     /// stays in view keeps its place in the list; unused places are empty.
     Q_PROPERTY(QVariantList embeds READ embeds NOTIFY embedsChanged)
+    /// Whether there are tables shown as a grid (see TableLayer).
+    Q_PROPERTY(bool hasTables READ hasTables NOTIFY tablesChanged)
     /// Shown inside another note: notes embedded in this one stay links.
     Q_PROPERTY(bool nested MEMBER m_nested)
     /// Making room for embeds: the cursor may move, but nobody moved it.
@@ -139,6 +143,22 @@ public:
     QVariantList notes() const { return m_notes; }
     QVariantList embeds() const { return m_embeds; }
     bool makingRoom() const { return m_makingRoom; }
+    bool hasTables() const { return !m_tables.isEmpty(); }
+
+    /// A cell whose text is drawn, not shown by the TextEdit.
+    struct DrawnCell {
+        QTextLayout layout;
+        QList<int> pos; // of each character, in the line
+        qreal height = 0;
+    };
+    /// What TableLayer draws, in TextEdit coordinates.
+    struct TableDrawing {
+        QList<QRectF> lines;
+        QList<std::pair<QPointF, std::shared_ptr<DrawnCell>>> cells;
+        bool operator==(const TableDrawing &) const = default;
+    };
+    const TableDrawing &tableDrawing() const { return m_tableDrawing; }
+    QColor textColor() const { return m_text; }
 
     /// Load `path` ("" = new empty note). Returns false on a read error.
     Q_INVOKABLE bool open(const QString &path);
@@ -146,6 +166,16 @@ public:
     Q_INVOKABLE bool openEmbed(const QString &path, const QString &section);
     /// Look again for the embedded files; they may have changed.
     Q_INVOKABLE void refreshEmbeds();
+    /// The place in a table for a point that the TextEdit doesn't know about,
+    /// beside the text of a cell or in a row that is drawn: {pos, on}; pos is
+    /// -1 elsewhere, `on` whether there is text right there.
+    Q_INVOKABLE QVariantMap cellAt(qreal x, qreal y) const;
+    /// Whether `pos` is in a table shown as a grid: {found, row, align}; row 0
+    /// is the header.
+    Q_INVOKABLE QVariantMap tableAt(int pos) const;
+    /// Change the table at the cursor: "rowAbove", "rowBelow", "columnLeft",
+    /// "columnRight", "deleteRow", "deleteColumn", "left", "center", "right".
+    Q_INVOKABLE void editTable(const QString &what);
     /// How high the embedded note `id` turned out to be.
     Q_INVOKABLE void setNoteHeight(const QString &id, qreal height);
     Q_INVOKABLE bool save();
@@ -209,6 +239,8 @@ public:
     /// For --selftest: the engine's text mirror and the document's text.
     Q_INVOKABLE QString mirrorText() const;
     Q_INVOKABLE QString documentText() const;
+    /// For --selftest: how many lines the grids in view consist of.
+    Q_INVOKABLE int tableDrawingLines() const { return int(m_tableDrawing.lines.size()); }
     /// For --selftest: `line` as displayed, without its collapsed markers.
     Q_INVOKABLE QString shownLine(int line) const;
 
@@ -227,6 +259,7 @@ signals:
     void undoStateChanged();
     void decorationsChanged();
     void embedsChanged();
+    void tablesChanged();
     /// What is above the viewport grew by `dy`.
     void contentShifted(qreal dy);
     /// Ask the TextEdit to select [anchor, cursor] (cursor last).
@@ -244,6 +277,14 @@ private:
     /// document (safe inside contentsChange).
     bool applyLayoutFormats(bool force);
     void formatBlock(QTextBlock &block, int line);
+    struct StyledRange {
+        int start, length;
+        QTextCharFormat format;
+        bool hidden;
+        quint32 style;
+    };
+    /// The formats of `line` as if it wasn't part of a table.
+    QList<StyledRange> styledRanges(int line) const;
     /// Whether the cursor or selection touches the segment's element.
     bool segRevealed(const LineInfo &li, const Seg &s) const;
     /// Hash of the revealed segments of `line`; 0 when none are.
@@ -299,8 +340,48 @@ private:
     bool onlyFiles(int line) const;
     /// Where the files of `line` start: below the text of a list item.
     qreal embedIndent(const QTextBlock &block) const;
+    /// Width of the spaces before a line that continues a list item.
+    qreal leadingSpace(const QTextBlock &block) const;
     /// Arrange the files of `line` in rows of `width`; returns their height.
     qreal placeEmbeds(int line, qreal width, QList<Placed> *out) const;
+    // ---- tables
+    enum RowMode {
+        GridRow,   // the TextEdit's text, its pipes stretched to fill the columns
+        DrawnRow,  // a cell needs several lines: drawn by TableLayer
+        SourceRow, // such a row with the cursor in it
+        HiddenRow, // the delimiter row
+    };
+    struct RowLayout {
+        RowMode mode = GridRow;
+        QList<std::pair<int, int>> cells; // in the line
+        QList<qreal> x;                   // where each cell's text starts, from that of the first column
+        QList<qreal> pads;                // what the pipe before each cell is stretched by
+        QList<qreal> widths;              // of the text in each cell
+        qreal height = 0;
+        quint32 textKey = 0; // what the cells look like
+        quint32 key = 0;     // what the line's formats depend on
+    };
+    struct TableLayout {
+        int first = 0;
+        qreal left = 0;
+        QList<qreal> x; // column edges, one more than there are columns
+        QList<quint8> aligns;
+        QList<RowLayout> rows;
+    };
+    void layoutTables();
+    const TableLayout *tableOf(int line) const;
+    const RowLayout *rowOf(int line) const;
+    /// Left and right margins that `line` has from quotes, callouts and lists.
+    std::pair<qreal, qreal> tableInsets(const QTextBlock &block) const;
+    std::shared_ptr<DrawnCell> layoutCell(const QTextBlock &block, std::pair<int, int> cell, qreal width, int align) const;
+    /// Move the cursor out of the hidden space between two cells.
+    void leaveGap(int from);
+    bool tableKey(int key, const QString &text);
+    /// Up or Down to the same column of another row.
+    bool moveRow(int dir);
+    /// Where to go from the first or last cell of `line`.
+    int rowBeyond(int line, int dir) const;
+
     void findEmbeds(bool again);
     void gotEmbeds(const QHash<QString, EmbedFile> &files);
     void forgetEmbeds();
@@ -346,6 +427,18 @@ private:
     int m_revealLine2 = -1;
 
     QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules, m_heads, m_notes, m_embeds;
+    QList<TableLayout> m_tables;
+    TableDrawing m_tableDrawing;
+    struct SeenRow {
+        qreal top, bottom;
+        int line;
+        QList<std::shared_ptr<DrawnCell>> cells;
+    };
+    QList<SeenRow> m_seenRows;
+    QHash<quint64, std::shared_ptr<DrawnCell>> m_drawnCells; // the visible ones
+    quint32 m_formatRun = 0; // changes with the fonts and colours
+    int m_typedSpace = -1;   // the cursor is behind a space just typed here
+    int m_settled = 0;       // the cursor, as of the last leaveGap()
     bool m_nested = false;
     bool m_makingRoom = false;
     QString m_section; // of an openEmbed()

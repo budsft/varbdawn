@@ -44,6 +44,28 @@ pub mod ffi {
         target: String,
     }
 
+    /// See [`crate::md::Table`].
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct Table {
+        first: u32,
+        rows: u32,
+        cols: u32,
+        row_start: u32,
+        aligns: Vec<u8>,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct TableRow {
+        cell_start: u32,
+        cells: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Cell {
+        start: u32,
+        end: u32,
+    }
+
     #[derive(Clone, Debug, Default)]
     struct EmbedTarget {
         wiki: bool,
@@ -174,6 +196,12 @@ pub mod ffi {
         fn callout_types() -> Vec<CalloutType>;
         fn callout_title(name: &str) -> String;
         fn embeds(self: &Engine) -> &[Embed];
+        fn tables(self: &Engine) -> &[Table];
+        fn table_rows(self: &Engine) -> &[TableRow];
+        fn cells(self: &Engine) -> &[Cell];
+        /// Edit the table around the cursor; `op`: see src/table.rs. Not valid
+        /// when the key has no special meaning there.
+        fn table_edit(self: &Engine, op: u8, cursor: usize) -> EditResult;
         /// The files that embeds in `note` refer to ("" = not found). May walk
         /// the whole vault, so this runs in a thread of its own.
         fn find_embeds(note: &str, targets: &Vec<EmbedTarget>) -> Vec<String>;

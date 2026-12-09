@@ -9,6 +9,7 @@ mod ipc;
 mod link;
 mod md;
 mod startup;
+mod table;
 mod text;
 mod vault;
 

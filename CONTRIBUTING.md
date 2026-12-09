@@ -23,7 +23,7 @@ cargo build --release
 XDG_CONFIG_HOME=$(mktemp -d) QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 ./target/release/varbdawn --selftest
 ```
 
-It covers edits, clicks, zoom, the panes and embeds (it writes a few `varbdawn-selftest*` files to `$XDG_RUNTIME_DIR`), and needs QtTest (part of `qt6-declarative`). The temporary config folder matters: the test resets the colour settings.
+It covers edits, clicks, zoom, the panes, tables and embeds (it writes a few `varbdawn-selftest*` files to `$XDG_RUNTIME_DIR`), and needs QtTest (part of `qt6-declarative`). The temporary config folder matters: the test resets the colour settings.
 
 Also useful:
 
@@ -41,12 +41,14 @@ src/md/        markdown analysis → per-line styles (pulldown-cmark + Obsidian 
 src/text.rs    text mirror and undo/redo (QTextDocument's own undo is off)
 src/link.rs    taking links apart and rebuilding them (link editor)
 src/edit.rs    smart editing (lists, indent, pairs, wraps, links, tasks)
+src/table.rs   editing tables by cell, row and column
 src/doc.rs     byte-exact load/save, atomic writes
 src/vault.rs   .obsidian vault detection, link and embed resolution
 src/ipc.rs     single instance
 src/engine.rs  per-window state behind the C++ binding
 src/bridge/    cxx-qt bridges (App, Settings, Engine FFI)
 cpp/mdeditor.* applies formats/block spacing to the TextEdit's document, decorations, keys, files
+cpp/tablelayer.*  draws the grid of tables and their wrapped rows
 qml/           windows, hover chrome, decorations, lazily loaded menu/settings/find/dialogs
 ```
 

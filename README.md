@@ -45,6 +45,13 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 
 **Callouts.** 27 types (note, tip, warning, …), with icons and colours; without a title of its own a callout shows its type. Right-click a rendered callout → Callout type to change or remove it. "All types…" lists every name, one row per look, and takes names of your own.
 
+**Tables.** They show as a grid, and you type right into the cells.
+- Tab and Shift+Tab go to the next and previous cell, Enter to the one below. Both add a row at the end; Enter in an empty last row ends the table.
+- `|` goes to the next cell, so a row can also be typed the way it is written. Inside a word it becomes `\|`.
+- Right-click → Table adds and deletes rows and columns and aligns a column.
+- Columns share the text width, and long cells wrap. A row with a wrapped cell shows its source while the cursor is in it.
+- The `|---|` line is hidden unless the cursor is on it; Source mode shows the whole table as written.
+
 **Footnotes.** They show as raised numbers, counted in the order the text refers to them, whatever their labels. Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
 
 **Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
@@ -138,7 +145,7 @@ Settings live in `~/.config/varbdawn/config.toml`.
 ## Not yet
 
 - Pictures from the web, and embedded PDF, audio and video.
-- Rendered table grid (tables show as aligned source).
+- Typing into a wrapped table cell in place, and sideways scrolling for tables with very many columns.
 - Code syntax highlighting.
 - Spell check.
 - Math and Mermaid rendering.

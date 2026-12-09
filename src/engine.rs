@@ -1,11 +1,12 @@
 //! Per-window editor state behind the C++ `MdEditor`: text mirror + undo,
 //! markdown analysis, smart edits and the file on disk.
 
-use crate::bridge::ffi::{CalloutHit, CalloutType, EditOp, EditResult, Embed, EmbedTarget, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
+use crate::bridge::ffi::{CalloutHit, CalloutType, Cell, EditOp, EditResult, Embed, EmbedTarget, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg, Table, TableRow};
 use crate::doc::{self, FileState};
 use crate::edit::{self, Edit, Prefs};
 use crate::link;
 use crate::md::{self, flag, obsidian, Analysis, LinkRef};
+use crate::table;
 use crate::text::{Op, TextModel};
 use crate::vault;
 use std::path::{Path, PathBuf};
@@ -201,6 +202,22 @@ impl Engine {
 
     pub fn embeds(&self) -> &[Embed] {
         &self.analysis.embeds
+    }
+
+    pub fn tables(&self) -> &[Table] {
+        &self.analysis.tables
+    }
+
+    pub fn table_rows(&self) -> &[TableRow] {
+        &self.analysis.table_rows
+    }
+
+    pub fn cells(&self) -> &[Cell] {
+        &self.analysis.cells
+    }
+
+    pub fn table_edit(&self, op: u8, cursor: usize) -> EditResult {
+        result(table::edit(self.text.text(), &self.analysis, op, cursor))
     }
 
     // ---- undo
