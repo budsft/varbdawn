@@ -115,7 +115,7 @@ Wikilinks and embeds are looked up in this order:
 
 varbdawn reads the whole note when it opens, so Obsidian opens very long notes faster. Obsidian and Logseq also do much more (vault search, graph, plugins), which is part of what their start time and memory pay for.
 
-Medians, measured in December 2026 on Arch (Ryzen 5 5600X, GTX 1060) with varbdawn from `main` after 0.1.0 (commit 438fc10), Obsidian 1.15.1 (Arch package) and Logseq 0.10.15 (Flatpak). Each ran in a virtual KWin Wayland session with a fresh profile, no plugins, generated notes and warm caches. "Start" is from launching the program until the note is on screen. Memory and CPU are summed over all of an app's processes, from 15 s after the start. Key presses came 150 ms apart. Reproduce with [`tools/bench/compare.sh`](tools/bench/README.md).
+Medians, measured in December 2026 on Arch (Ryzen 5 5600X, GTX 1060) with varbdawn 0.2.0, Obsidian 1.15.1 (Arch package) and Logseq 0.10.15 (Flatpak). Each ran in a virtual KWin Wayland session with a fresh profile, no plugins, generated notes and warm caches. "Start" is from launching the program until the note is on screen. Memory and CPU are summed over all of an app's processes, from 15 s after the start. Key presses came 150 ms apart. Reproduce with [`tools/bench/compare.sh`](tools/bench/README.md).
 
 ## Install
 
