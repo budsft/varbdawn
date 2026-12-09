@@ -230,6 +230,9 @@ public:
     /// Footnote reference or definition label at `pos`:
     /// {found, def, start, end, target, text}
     Q_INVOKABLE QVariantMap footnoteAt(int pos) const;
+    /// The text inside the inline markup around `pos` (bold, italic, code,
+    /// highlight, links …), innermost first: [{start, end}, …].
+    Q_INVOKABLE QVariantList markupAt(int pos) const;
     /// The callout around `pos`: {found, start, end, name, kind, source}.
     /// `source`: its first line is showing as written.
     Q_INVOKABLE QVariantMap calloutAt(int pos) const;
@@ -308,7 +311,7 @@ private:
         quint32 style;
     };
     /// The formats of `line` as if it wasn't part of a table.
-    QList<StyledRange> styledRanges(int line) const;
+    QList<StyledRange> styledRanges(int line, const QTextBlock &block) const;
     /// Whether the cursor or selection touches the segment's element.
     bool segRevealed(const LineInfo &li, const Seg &s) const;
     /// Hash of the revealed segments of `line`; 0 when none are.
@@ -339,8 +342,9 @@ private:
     qreal numberWidth(quint32 style, qreal px) const;
     /// Reformat everything if the theme changed since the last time.
     void applyTheme();
+    /// `ghostChar`: the one character a ghost format is for (see charFormat()).
     QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
-                               bool quote) const;
+                               bool quote, QChar ghostChar = QChar()) const;
     /// A file that embeds refer to.
     struct EmbedFile {
         int kind = 0; // 0 nothing to show (yet), 1 picture, 2 note

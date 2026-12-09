@@ -41,6 +41,8 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 - Bullet, numbered and task lists (click a checkbox to toggle it).
 - Blockquotes, callouts (`> [!note]`, `> [!tip]`, `> [!warning]`, …), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
 
+**Ctrl+click** in bold, italic, `code`, ==highlights==, ~~strike-through~~ or a link selects the text inside, without the markup around it. Ctrl+click again to select the next markup out (`**bold *italic* bold**`: first `italic`, then `bold *italic* bold`).
+
 **Right-click.** Cut, copy and paste, formatting, paragraph styles, links and Insert (footnote, callout, table, code, …), for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
 
 **Code.** Fenced blocks with a language (```` ```rust ````, ```` ```js ````, …) are highlighted: about 60 languages, from Rust, Python, JavaScript, C and Java to shell, HTML, CSS, SQL, JSON, YAML and diffs. The colours belong to the colour theme and can be changed like all others.
@@ -56,7 +58,7 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 
 **Footnotes.** They show as raised numbers, counted in the order the text refers to them, whatever their labels. Rest the pointer on a footnote number to read the footnote. Ctrl+click goes to it, and Ctrl+click on its label goes back; in Reading view a plain click is enough.
 
-**Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
+**Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click selects its text and shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
 
 **Link suggestions.** Typing `[[` lists the notes and folders next to the note; type to narrow the list. Pick a folder (`example/`, or `../` for the one above) to look inside it, and a note to finish the link with Enter, Tab or a click. `![[` lists every file, pictures too. Escape closes the list. Only the folder at hand is read, when the list opens.
 

@@ -327,8 +327,9 @@ Item {
                                 "Ctrl+W / Ctrl+Q", "Close window / quit",
                                 "Right-click / Shift+F10", "Edit menu",
                                 "Click link", "Open (Ctrl+click in Source mode)",
-                                "Ctrl+click link", "Show its source",
-                                "Ctrl+click footnote", "Go to it and back"
+                                "Ctrl+click link", "Select its text, show its source",
+                                "Ctrl+click footnote", "Go to it and back",
+                                "Ctrl+click bold, code, …", "Select the text inside (again: widen)"
                             ]
                             QQC2.Label {
                                 required property string modelData

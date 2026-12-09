@@ -580,13 +580,13 @@ qreal MdEditor::numberWidth(quint32 style, qreal px) const
 }
 
 QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
-                                     bool quote) const
+                                     bool quote, QChar ghostChar) const
 {
     const bool comment = (flags & F::Comment) || (style & St::Comment);
     const bool head = flags & F::TableHead;
     const quint64 key = quint64(style) | (quint64(kind & 0x1f) << 32) | (quint64(level & 0x1f) << 37)
                         | (quint64(hidden) << 42) | (quint64(ghost) << 43) | (quint64(comment) << 44)
-                        | (quint64(quote) << 45) | (quint64(head) << 46);
+                        | (quint64(quote) << 45) | (quint64(head) << 46) | (quint64(ghostChar.unicode()) << 47);
     auto it = m_fmtCache.constFind(key);
     if (it != m_fmtCache.constEnd())
         return *it;
@@ -691,6 +691,18 @@ QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hi
     }
     if (ghost) {
         f.setForeground(Qt::transparent);
+        if (!hidden && !ghostChar.isNull()) {
+            // A selection paints its text in its own colour, transparent or
+            // not, so a bullet's `*` would show beside the dot. Shrink the
+            // character to 1 px and keep its width in letter spacing.
+            QFont full = f.font().resolve(m_font);
+            full.setPixelSize(int(std::max<qreal>(1, std::lround(px))));
+            QFont tiny = full;
+            tiny.setPixelSize(1);
+            f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+            f.setFontLetterSpacing(QFontMetricsF(full).horizontalAdvance(ghostChar) - QFontMetricsF(tiny).horizontalAdvance(ghostChar));
+            px = 1;
+        }
     }
     if (hidden) {
         // Collapse to (almost) zero width: transparent, 1 px, letter spacing
@@ -738,7 +750,7 @@ quint32 MdEditor::revealKey(int line) const
     return key;
 }
 
-QList<MdEditor::StyledRange> MdEditor::styledRanges(int line) const
+QList<MdEditor::StyledRange> MdEditor::styledRanges(int line, const QTextBlock &block) const
 {
     QList<StyledRange> ranges;
     const auto lines = m_engine->lines();
@@ -755,6 +767,7 @@ QList<MdEditor::StyledRange> MdEditor::styledRanges(int line) const
     // The line's own format goes between the segments, not under them: the
     // text node engine drops the rest of a range that another one overlaps.
     const auto [embed0, embed1] = embedsOf(line);
+    QString lineText;
     int at = 0;
     auto fillTo = [&](int end) {
         if (base && end > at)
@@ -769,7 +782,15 @@ QList<MdEditor::StyledRange> MdEditor::styledRanges(int line) const
             hidden = s.start >= e->start && s.start < e->end && embedReplaced(line, *e);
         const bool ghost = (s.style & St::Ghost) && m_mode != 1;
         fillTo(int(s.start));
-        ranges.append({int(s.start), int(s.len), charFormat(s.style, li.kind, li.level, hidden, ghost, li.flags, quote), hidden, s.style});
+        if (ghost && !hidden) {
+            // Each character gets its own width; see charFormat().
+            if (lineText.isNull())
+                lineText = block.text();
+            for (int k = int(s.start); k < int(s.start + s.len); ++k)
+                ranges.append({k, 1, charFormat(s.style, li.kind, li.level, false, true, li.flags, quote, k < lineText.size() ? lineText.at(k) : QChar(u' ')), false, s.style});
+        } else {
+            ranges.append({int(s.start), int(s.len), charFormat(s.style, li.kind, li.level, hidden, ghost, li.flags, quote), hidden, s.style});
+        }
         at = int(s.start + s.len);
     }
     fillTo(int(li.len));
@@ -784,7 +805,7 @@ void MdEditor::formatBlock(QTextBlock &block, int line)
     if (row && row->mode != SourceRow && length > 0) {
         const QTextCharFormat gone = charFormat(St::Marker | St::Collapse, K::Table, 0, true, false, 0, false);
         if (row->mode == GridRow && !row->cells.isEmpty()) {
-            const QList<StyledRange> styled = styledRanges(line);
+            const QList<StyledRange> styled = styledRanges(line, block);
             int at = 0;
             for (qsizetype c = 0; c <= row->cells.size(); ++c) {
                 // The space before the cell, or behind the last one.
@@ -813,7 +834,7 @@ void MdEditor::formatBlock(QTextBlock &block, int line)
             ranges.append({0, length, gone});
         }
     } else {
-        for (const StyledRange &r : styledRanges(line))
+        for (const StyledRange &r : styledRanges(line, block))
             ranges.append({r.start, r.length, r.format});
     }
     block.layout()->setFormats(ranges);
@@ -1495,7 +1516,7 @@ std::shared_ptr<MdEditor::DrawnCell> MdEditor::layoutCell(const QTextBlock &bloc
         }
     };
     int at = cell.first;
-    for (const StyledRange &r : styledRanges(block.blockNumber())) {
+    for (const StyledRange &r : styledRanges(block.blockNumber(), block)) {
         const int a = std::max(r.start, at), b = std::min(r.start + r.length, cell.second);
         if (a >= b)
             continue;
@@ -2591,6 +2612,60 @@ QVariantMap MdEditor::footnoteAt(int pos) const
         {QStringLiteral("target"), int(f.target)},
         {QStringLiteral("text"), QString::fromUtf8(f.text.data(), qsizetype(f.text.size()))},
     };
+}
+
+QVariantList MdEditor::markupAt(int pos) const
+{
+    QVariantList out;
+    if (!m_doc)
+        return out;
+    const auto lines = m_engine->lines();
+    const auto segs = m_engine->segs();
+    const int line = m_doc->findBlock(pos).blockNumber();
+    if (line < 0 || size_t(line) >= lines.size())
+        return out;
+    // Markup that hides: `**`, `[`, and a link's `(url)` or `target|`.
+    auto marker = [](const Seg &s) { return (s.style & (St::Marker | St::Url)) && (s.style & St::Collapse); };
+    auto ownedBy = [](const LineInfo &l, const Seg &s, int a, int b) {
+        return int(l.start) + s.reveal_start == a && int(l.start) + s.reveal_end == b;
+    };
+    // The markers of an element collapse together: they share its range.
+    QList<std::pair<int, int>> elements;
+    const LineInfo &li = lines[size_t(line)];
+    for (uint32_t i = li.seg_start; i < li.seg_start + li.seg_count; ++i) {
+        const Seg &s = segs[i];
+        const std::pair<int, int> e{int(li.start) + s.reveal_start, int(li.start) + s.reveal_end};
+        if (marker(s) && e.first <= pos && pos <= e.second && !elements.contains(e))
+            elements.append(e);
+    }
+    std::sort(elements.begin(), elements.end(), [](auto a, auto b) { return a.second - a.first < b.second - b.first; });
+    for (const auto &[a, b] : std::as_const(elements)) {
+        // The text starts behind the markers at the element's start (`**`,
+        // `[[target|`) and ends before those at its end (`**`, `](url)`).
+        // Markers of elements inside it that touch those count too.
+        int from = -1, to = -1;
+        const LineInfo &l0 = lines[size_t(m_doc->findBlock(a).blockNumber())];
+        for (uint32_t i = l0.seg_start; i < l0.seg_start + l0.seg_count; ++i) {
+            const Seg &s = segs[i];
+            const int start = int(l0.start + s.start);
+            if (from < 0 ? start == a && marker(s) && ownedBy(l0, s, a, b) : start == from && marker(s))
+                from = start + int(s.len);
+        }
+        const LineInfo &l1 = lines[size_t(m_doc->findBlock(b).blockNumber())];
+        for (uint32_t i = l1.seg_start + l1.seg_count; i-- > l1.seg_start;) {
+            const Seg &s = segs[i];
+            const int end = int(l1.start + s.start + s.len);
+            if (to < 0 ? end == b && marker(s) && ownedBy(l1, s, a, b) : end == to && marker(s))
+                to = end - int(s.len);
+        }
+        // A heading's `# ` has nothing at the end; a fence line is one marker.
+        if (from < 0 || to < 0 || from > to)
+            continue;
+        const QVariantMap r{{QStringLiteral("start"), from}, {QStringLiteral("end"), to}};
+        if (!out.contains(r))
+            out.append(r);
+    }
+    return out;
 }
 
 QVariantMap MdEditor::calloutAt(int pos) const

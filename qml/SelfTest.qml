@@ -148,6 +148,8 @@ Item {
         colors();
         footnotes();
         links();
+        selectedBullets();
+        markupClicks();
         contextMenu();
         insertMenu();
         calloutTypes();
@@ -950,6 +952,66 @@ Item {
         reset(text, 0);
         clickAt(ref);
         check("reading view: click goes there", flick.contentY > 500, flick.contentY);
+        win.setMode(0);
+    }
+    // A selection paints text in its own colour: the `*` under a bullet dot
+    // must stay hidden anyway, and keep its width.
+    function selectedBullets() {
+        reset("* one\n- two\n+ three\n- [ ] task", 0);
+        edit.cursorVisible = false;
+        const textInk = (pos) => {
+            const a = edit.positionToRectangle(pos), b = edit.positionToRectangle(pos + 1), img = mouse.grabImage(edit);
+            const want = Qt.color(String(theme.text));
+            let n = 0;
+            for (let x = Math.ceil(a.x); x < b.x; x++)
+                for (let y = Math.ceil(a.y); y < a.y + a.height; y++) {
+                    const c = Qt.color(String(img.pixel(x, y)));
+                    if (Math.abs(c.r - want.r) + Math.abs(c.g - want.g) + Math.abs(c.b - want.b) < 0.12)
+                        n++;
+                }
+            return n;
+        };
+        const marks = [0, 6, 12, 22, 24]; // `*`, `-`, `+`, `[`, `]`
+        check("bullets drawn", md.bullets.length === 3, md.bullets.length);
+        edit.select(0, edit.length);
+        mouse.wait(100);
+        const inked = marks.filter(p => textInk(p) > 0);
+        check("selected markers stay hidden", inked.length === 0, JSON.stringify(inked));
+        const widths = [0, 6, 12, 22, 23, 24];
+        const live = widths.map(p => edit.positionToRectangle(p + 1).x - edit.positionToRectangle(p).x);
+        win.setMode(1);
+        mouse.wait(60);
+        const source = widths.map(p => edit.positionToRectangle(p + 1).x - edit.positionToRectangle(p).x);
+        win.setMode(0);
+        check("hidden markers keep their width", live.every((w, i) => Math.abs(w - source[i]) < 1), JSON.stringify(live) + " vs " + JSON.stringify(source));
+        edit.cursorVisible = true;
+    }
+    // Ctrl+click selects the text inside the markup; again, the next one out.
+    function markupClicks() {
+        const text = "start\n\nSome **bold *deep* text** and `code` and [the site](https://x.org) and [[Note|that]] and ==mark== end\n\n# Head";
+        const at = s => text.indexOf(s);
+        const selected = () => edit.selectedText;
+        reset(text, 0);
+        clickAt(at("deep") + 1, Qt.LeftButton, Qt.ControlModifier);
+        check("ctrl+click selects inside", selected() === "deep", JSON.stringify(selected()));
+        mouse.wait(600);
+        clickAt(at("deep") + 1, Qt.LeftButton, Qt.ControlModifier);
+        check("again: the markup around it", selected() === "bold *deep* text", JSON.stringify(selected()));
+        for (const [w, want] of [["code`", "code"], ["he site", "the site"], ["hat]]", "that"], ["ark==", "mark"]]) {
+            reset(text, 0);
+            clickAt(at(w) + 1, Qt.LeftButton, Qt.ControlModifier);
+            check("ctrl+click in " + want, selected() === want, JSON.stringify(selected()));
+        }
+        reset(text, 0);
+        clickAt(at("end"), Qt.LeftButton, Qt.ControlModifier);
+        check("ctrl+click on plain text selects nothing", selected() === "", JSON.stringify(selected()));
+        reset(text, 0);
+        clickAt(at("Head") + 1, Qt.LeftButton, Qt.ControlModifier);
+        check("nor in a heading", selected() === "", JSON.stringify(selected()));
+        win.setMode(1);
+        reset(text, 0);
+        clickAt(at("deep") + 1, Qt.LeftButton, Qt.ControlModifier);
+        check("source mode too", selected() === "deep", JSON.stringify(selected()));
         win.setMode(0);
     }
     function links() {
