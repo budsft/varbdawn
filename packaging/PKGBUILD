@@ -5,7 +5,7 @@ pkgname=varbdawn-git
 # whose result makepkg would write into this file.
 pkgver=$(git -C "$startdir/.." describe --long --tags --abbrev=7 --match 'v[0-9]*' 2>/dev/null \
          | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g')
-pkgver=${pkgver:-0.1.0.r$(git -C "$startdir/.." rev-list --count HEAD).g$(git -C "$startdir/.." rev-parse --short=7 HEAD)}
+pkgver=${pkgver:-0.2.0.r$(git -C "$startdir/.." rev-list --count HEAD).g$(git -C "$startdir/.." rev-parse --short=7 HEAD)}
 pkgrel=1
 pkgdesc="Lightweight, Obsidian-compatible markdown editor (Rust + Qt Quick)"
 arch=('x86_64')
