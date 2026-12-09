@@ -24,6 +24,7 @@ fn main() {
         "qml/Embeds.qml",
         "qml/NoteEmbed.qml",
         "qml/Tables.qml",
+        "qml/LinkSuggest.qml",
         "qml/HoverCard.qml",
         "qml/LinkCard.qml",
         "qml/EditMenu.qml",

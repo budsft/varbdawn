@@ -58,6 +58,8 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 
 **Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
 
+**Link suggestions.** Typing `[[` lists the notes and folders next to the note; type to narrow the list. Pick a folder (`example/`, or `../` for the one above) to look inside it, and a note to finish the link with Enter, Tab or a click. `![[` lists every file, pictures too. Escape closes the list. Only the folder at hand is read, when the list opens.
+
 **Pictures and embedded notes.** `![[photo.jpg]]` and `![alt](photo.jpg)` show the picture, `![[note]]`, `![[note#heading]]` and `![[note#^block]]` the note or that part of it.
 - `![[photo.jpg|300]]` or `|300x200` sets the size; wider pictures shrink to the text width.
 - They go on a line of their own: a picture in the middle of a sentence shows below that line.

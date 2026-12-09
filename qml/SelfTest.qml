@@ -21,6 +21,7 @@ Item {
     required property Loader linkCard
     required property Loader context
     required property Loader callouts
+    required property Loader suggest
     property int failures: 0
 
     function check(name, cond, detail) {
@@ -153,6 +154,7 @@ Item {
         codeColors();
         tables();
         embeds();
+        linkSuggestions();
 
         App.log(failures === 0 ? "SELFTEST PASS" : "SELFTEST FAIL (" + failures + ")");
         Qt.exit(failures === 0 ? 0 : 1);
@@ -511,6 +513,72 @@ Item {
         check("long note: undone", md.documentText() === "", md.documentText().length);
     }
 
+    // `[[` lists the files around the note. Writes to the runtime folder.
+    function linkSuggestions() {
+        const dir = String(StandardPaths.writableLocation(StandardPaths.RuntimeLocation)).replace("file://", "") + "/varbdawn-selftest-links";
+        // The notes the test needs, written by saving a note under each name.
+        check("links: folders made", App.makeFolder(dir + "/here/sub"));
+        for (const f of ["sub/Inner note.md", "Other.md", "apple.md", "pic.png", "../outside.md"]) {
+            reset("x", 0);
+            md.saveAs(dir + "/here/" + f);
+        }
+        reset("start\n", 0);
+        check("links: note saved", md.saveAs(dir + "/here/Main.md"), md.errorString);
+        edit.cursorPosition = edit.length;
+        const shown = () => suggest.item && suggest.item.opened ? suggest.item.shown.map(e => e.label) : null;
+        const t0 = Date.now();
+        typeText("see [[");
+        until(() => shown() && shown().length > 2);
+        App.log("     list filled after " + (Date.now() - t0) + " ms");
+        check("links: [[ opens the list", JSON.stringify(shown()) === JSON.stringify(["../", "sub/", "apple", "Main", "Other"]), JSON.stringify(shown()));
+        check("links: brackets closed", edit.text === "start\nsee [[]]", JSON.stringify(edit.text));
+        typeText("ot");
+        mouse.wait(60);
+        check("links: filtered", JSON.stringify(shown()) === JSON.stringify(["Other"]), JSON.stringify(shown()));
+        press(Qt.Key_Return);
+        check("links: chosen", edit.text === "start\nsee [[Other]]" && edit.cursorPosition === edit.length && !suggest.item.opened, JSON.stringify(edit.text) + " " + edit.cursorPosition);
+        typeText(" and [[s");
+        until(() => shown() && shown()[0] === "sub/");
+        press(Qt.Key_Tab);
+        until(() => shown() && shown().includes("Inner note"));
+        check("links: into a folder", edit.text.endsWith("[[sub/]]") && JSON.stringify(shown()) === JSON.stringify(["../", "Inner note"]), JSON.stringify(shown()));
+        press(Qt.Key_Down);
+        press(Qt.Key_Return);
+        check("links: note in a folder", edit.text.endsWith("and [[sub/Inner note]]"), JSON.stringify(edit.text));
+        typeText(" [[../");
+        until(() => shown() && shown().includes("outside"));
+        check("links: the folder above", shown().includes("here/") && shown().includes("outside"), JSON.stringify(shown()));
+        press(Qt.Key_Escape);
+        check("links: escape closes", !suggest.item.opened && edit.text.endsWith("[[../]]"), JSON.stringify(edit.text));
+        typeText("o");
+        mouse.wait(60);
+        check("links: and it stays closed", !suggest.item.opened);
+        edit.cursorPosition = 0;
+        mouse.wait(60);
+        reset("![[", 3);
+        md.saveAs(dir + "/here/Main.md");
+        edit.cursorPosition = 3;
+        mouse.wait(60);
+        typeText("x");
+        md.undo();
+        until(() => shown() && shown().length > 0);
+        check("links: ![[ also shows other files", shown() !== null && shown().includes("pic.png"), JSON.stringify(shown()));
+        // How long listing a folder takes.
+        let got = 0;
+        const done = () => got = Date.now();
+        md.folderListed.connect(done);
+        const t1 = Date.now();
+        md.listFolder("");
+        for (let i = 0; i < 500 && !got; i++)
+            mouse.wait(1);
+        md.folderListed.disconnect(done);
+        App.log("     listing the folder took " + (got - t1) + " ms");
+        md.open("");
+        edit.insert(0, "[[no");
+        edit.cursorPosition = 4;
+        mouse.wait(60);
+        check("links: none for an unsaved note", !md.hasFile && !suggest.item.opened);
+    }
     /// Whether the text in [start, end) has ink of about this colour.
     function inked(start, end, want) {
         const a = edit.positionToRectangle(start), b = edit.positionToRectangle(end), img = mouse.grabImage(edit);

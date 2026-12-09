@@ -5,6 +5,8 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QDirListing>
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QThreadPool>
@@ -1906,6 +1908,113 @@ bool MdEditor::tableKey(int key, const QString &text)
     const EditResult r = m_engine->table_edit(uint8_t(op), size_t(m_cursor));
     applyResult(r);
     return r.valid;
+}
+
+// ---------------------------------------------------------------- link completion
+
+QVariantMap MdEditor::linkQuery() const
+{
+    QVariantMap none{{QStringLiteral("found"), false}};
+    if (!m_doc || m_mode == 2 || readOnly() || !hasFile() || m_selStart != m_selEnd)
+        return none;
+    const QTextBlock b = m_doc->findBlock(m_cursor);
+    const QString line = b.text();
+    const int at = m_cursor - b.position();
+    const int open = int(line.lastIndexOf(QLatin1String("[["), at - 1));
+    if (open < 0 || at - open > 300)
+        return none;
+    const int start = open + 2;
+    const QStringView typed = QStringView(line).mid(start, at - start);
+    // Past the name: an alias, a heading, or the link's end.
+    for (const QChar c : typed)
+        if (c == QLatin1Char(']') || c == QLatin1Char('|') || c == QLatin1Char('#') || c == QLatin1Char('['))
+            return none;
+    int end = at;
+    while (end < line.size() && !QStringLiteral("]|#[").contains(line[end]))
+        ++end;
+    return {
+        {QStringLiteral("found"), true},
+        {QStringLiteral("start"), b.position() + start},
+        {QStringLiteral("end"), b.position() + end},
+        {QStringLiteral("query"), typed.toString()},
+        {QStringLiteral("embed"), open > 0 && line[open - 1] == QLatin1Char('!')},
+        {QStringLiteral("closed"), QStringView(line).mid(end).startsWith(QLatin1String("]]"))},
+    };
+}
+
+void MdEditor::listFolder(const QString &folder)
+{
+    const QString base = QFileInfo(filePath()).absolutePath();
+    QThreadPool::globalInstance()->start([self = QPointer<MdEditor>(this), folder, dir = QDir(base).filePath(folder)] {
+        // Names and kinds only: no file status of each entry.
+        QList<FolderEntry> entries;
+        for (const QDirListing::DirEntry &e : QDirListing(dir, QDirListing::IteratorFlag::Default)) {
+            const QString name = e.fileName();
+            if (name.startsWith(QLatin1Char('.')))
+                continue;
+            const bool folder = e.isDir();
+            const bool note = !folder && (name.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) || name.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive));
+            entries.append({name, folder, note});
+            if (entries.size() >= 20000)
+                break;
+        }
+        std::sort(entries.begin(), entries.end(), [](const FolderEntry &a, const FolderEntry &b) {
+            return a.folder != b.folder ? a.folder : a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+        });
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, folder, entries] {
+                if (!self)
+                    return;
+                self->m_folderEntries = entries;
+                emit self->folderListed(folder);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+QVariantList MdEditor::folderMatches(const QString &typed, bool files) const
+{
+    QVariantList first, then;
+    auto item = [](const QString &label, const QString &name, bool folder, bool note) {
+        return QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("name"), name}, {QStringLiteral("folder"), folder}, {QStringLiteral("note"), note}};
+    };
+    if (QStringLiteral("..").startsWith(typed))
+        first.append(item(QStringLiteral("../"), QStringLiteral(".."), true, false));
+    for (const FolderEntry &e : m_folderEntries) {
+        if (!e.folder && !e.note && !files)
+            continue; // links go to notes; `![[` shows any file
+        QString label = e.name;
+        if (e.note)
+            label.truncate(label.lastIndexOf(QLatin1Char('.')));
+        if (e.folder)
+            label += QLatin1Char('/');
+        if (label.startsWith(typed, Qt::CaseInsensitive))
+            first.append(item(label, e.name, e.folder, e.note));
+        else if (!typed.isEmpty() && then.size() < 60 && label.contains(typed, Qt::CaseInsensitive))
+            then.append(item(label, e.name, e.folder, e.note));
+        if (first.size() >= 60)
+            break;
+    }
+    return (first + then).mid(0, 60);
+}
+
+void MdEditor::completeLink(int start, int end, const QString &text, bool closed)
+{
+    if (!m_doc || readOnly() || start < 0 || end < start)
+        return;
+    const bool folder = text.endsWith(QLatin1Char('/'));
+    EditResult r;
+    r.valid = true;
+    EditOp op;
+    op.pos = size_t(start);
+    op.remove = size_t(end - start);
+    const QString insert = folder || closed ? text : text + QStringLiteral("]]");
+    for (const QChar c : insert)
+        op.insert.push_back(c.unicode());
+    r.ops.push_back(std::move(op));
+    r.cursor = r.anchor = size_t(start + text.size() + (folder ? 0 : 2));
+    applyResult(r);
 }
 
 // ---------------------------------------------------------------- embeds

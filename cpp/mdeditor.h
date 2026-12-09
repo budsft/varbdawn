@@ -166,6 +166,23 @@ public:
     Q_INVOKABLE bool openEmbed(const QString &path, const QString &section);
     /// Look again for the embedded files; they may have changed.
     Q_INVOKABLE void refreshEmbeds();
+    /// The `[[link` being typed at the cursor: {found, start, end, query,
+    /// embed, closed}. [start, end) is what a choice replaces, `query` the part
+    /// before the cursor; `closed`: `]]` follows.
+    Q_INVOKABLE QVariantMap linkQuery() const;
+    /// List `folder` (relative to the note's) in the background; answers with
+    /// folderListed().
+    Q_INVOKABLE void listFolder(const QString &folder);
+    /// What of the folder listed last starts with or contains `typed`, at most
+    /// 60: [{label, name, folder, note}], `../` first. Without `files`, only
+    /// folders and notes.
+    Q_INVOKABLE QVariantList folderMatches(const QString &typed, bool files) const;
+    /// Whether the folder listed last has anything in it.
+    Q_INVOKABLE bool folderEmpty() const { return m_folderEntries.isEmpty(); }
+    /// Put `text` in place of [start, end) of a link being typed, as one undo
+    /// step. A folder (ending in `/`) leaves the cursor behind it, anything
+    /// else closes the link and puts the cursor after it.
+    Q_INVOKABLE void completeLink(int start, int end, const QString &text, bool closed);
     /// The place in a table for a point that the TextEdit doesn't know about,
     /// beside the text of a cell or in a row that is drawn: {pos, on}; pos is
     /// -1 elsewhere, `on` whether there is text right there.
@@ -259,6 +276,7 @@ signals:
     void undoStateChanged();
     void decorationsChanged();
     void embedsChanged();
+    void folderListed(const QString &folder);
     void tablesChanged();
     /// What is above the viewport grew by `dy`.
     void contentShifted(qreal dy);
@@ -447,6 +465,12 @@ private:
     int m_typedSpace = -1;   // the cursor is behind a space just typed here
     int m_settled = 0;       // the cursor, as of the last leaveGap()
     bool m_nested = false;
+    struct FolderEntry {
+        QString name;
+        bool folder;
+        bool note;
+    };
+    QList<FolderEntry> m_folderEntries;
     QList<std::pair<int, int>> m_dirtyLines;
     bool m_formatAll = true;
     bool m_lastAnalysisAll = true;
