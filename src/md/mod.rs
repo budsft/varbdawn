@@ -12,6 +12,7 @@
 
 pub mod code;
 pub mod embed;
+mod incremental;
 pub mod obsidian;
 pub mod table;
 #[cfg(test)]
@@ -159,7 +160,7 @@ pub struct Footnote {
     pub def: Option<(String, u32)>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Analysis {
     pub lines: Vec<LineInfo>,
     pub segs: Vec<Seg>,
@@ -174,7 +175,24 @@ pub struct Analysis {
     pub cells: Vec<Cell>,
     pub words: u32,
     pub chars: u32,
+    /// Words and characters of each line.
+    pub counts: Vec<(u32, u32)>,
+    /// Labels of link reference definitions (`[label]: address`) as written,
+    /// with the line they are on.
+    pub refdefs: Vec<(u32, String)>,
 }
+
+/// What a part of a note needs to know about the rest of it.
+#[derive(Default)]
+pub struct Context<'a> {
+    /// The part doesn't start the note: no front matter.
+    pub inside: bool,
+    /// Footnotes referred to before and after the part, in order.
+    pub before: &'a [String],
+    pub after: &'a [String],
+}
+
+pub use incremental::reanalyze;
 
 /// A styled range in byte offsets (internal).
 #[derive(Clone, Debug)]
@@ -231,7 +249,6 @@ fn options() -> Options {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
         | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
 /// Line-level facts collected while walking the parse tree.
@@ -248,6 +265,11 @@ struct LineState {
 }
 
 pub fn analyze(text: &str) -> Analysis {
+    analyze_in(text, &Context::default())
+}
+
+/// Analyse a part of a note; see [`Context`].
+pub fn analyze_in(text: &str, ctx: &Context) -> Analysis {
     // Line starts (byte offsets).
     let mut line_bytes = vec![0usize];
     for (i, b) in text.bytes().enumerate() {
@@ -303,7 +325,32 @@ pub fn analyze(text: &str) -> Analysis {
 
     let mut footnotes: Vec<FootnoteRange> = Vec::new();
     let mut tables: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    for (ev, r) in Parser::new_ext(text, options()).into_offset_iter() {
+    // Front matter, only at the very start like in Obsidian (pulldown-cmark
+    // takes any `---` … `---` for it). The parser gets spaces in its place.
+    let front = if ctx.inside { None } else { front_matter(text, &line_bytes, &line_end) };
+    let blanked: String;
+    let parsed = match front {
+        Some(l1) => {
+            let end = line_end(l1);
+            blanked = text[..end].chars().map(|c| if c == '\n' { "\n".to_string() } else { " ".repeat(c.len_utf8()) }).collect::<String>() + &text[end..];
+            for st in &mut ls[..=l1] {
+                st.kind = kind::FM;
+            }
+            ls[0].kind = kind::FM_FENCE;
+            ls[0].flags |= flag::BLOCK_FIRST;
+            ls[l1].kind = kind::FM_FENCE;
+            ls[l1].flags |= flag::BLOCK_LAST;
+            excluded.push(0..end);
+            for l in [0, l1] {
+                let lr = line_bytes[l]..line_end(l);
+                spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER, reveal: lr });
+            }
+            blanked.as_str()
+        }
+        None => text,
+    };
+    let mut parser = Parser::new_ext(parsed, options()).into_offset_iter();
+    for (ev, r) in parser.by_ref() {
         match ev {
             Event::Start(tag) => {
                 mark_child(&mut stack, &r);
@@ -478,23 +525,6 @@ pub fn analyze(text: &str) -> Analysis {
                         }
                         tables.push((l0, l1, aligns.iter().map(|&a| a as u8).collect()));
                     }
-                    Tag::MetadataBlock(_) => {
-                        let (l0, l1) = (line_of(r.start), line_of(r.end.saturating_sub(1).max(r.start)));
-                        for st in &mut ls[l0..=l1] {
-                            st.kind = kind::FM;
-                        }
-                        ls[l0].kind = kind::FM_FENCE;
-                        ls[l0].flags |= flag::BLOCK_FIRST;
-                        if l1 > l0 {
-                            ls[l1].kind = kind::FM_FENCE;
-                        }
-                        ls[l1].flags |= flag::BLOCK_LAST;
-                        excluded.push(r.clone());
-                        for l in [l0, l1] {
-                            let lr = line_bytes[l]..line_end(l);
-                            spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER, reveal: lr });
-                        }
-                    }
                     Tag::FootnoteDefinition(label) => {
                         let l0 = line_of(r.start);
                         ls[l0].kind = kind::FOOTDEF;
@@ -602,7 +632,8 @@ pub fn analyze(text: &str) -> Analysis {
         }
     }
 
-    footnote_spans(&footnotes, |b| line_end(line_of(b)), &mut spans);
+    let refdefs: Vec<(u32, String)> = parser.reference_definitions().iter().map(|(label, def)| (line_of(def.span.start) as u32, label.to_string())).collect();
+    footnote_spans(&footnotes, ctx, |b| line_end(line_of(b)), &mut spans);
 
     // Blockquote `>` prefixes and callouts.
     for l in 0..nlines {
@@ -791,9 +822,11 @@ pub fn analyze(text: &str) -> Analysis {
         out.footnotes.push(Footnote { start: map.u16(text, r.start), end: map.u16(text, r.end), label, def });
     }
     out.footnotes.sort_by_key(|f| f.start);
-    let (w, c) = count_words(text);
-    out.words = w;
-    out.chars = c;
+    out.counts = (0..nlines).map(|l| count_words(&text[line_bytes[l]..line_end(l)])).collect();
+    out.words = out.counts.iter().map(|c| c.0).sum();
+    out.chars = out.counts.iter().map(|c| c.1).sum();
+    out.refdefs = refdefs;
+    out.refdefs.sort();
     out
 }
 
@@ -804,9 +837,10 @@ type FootnoteRange = (Range<usize>, String, Option<(String, usize)>);
 /// Footnotes are numbered in the order the text first refers to them,
 /// whatever their labels. A definition nothing refers to has no number and
 /// stays as written.
-fn footnote_spans(footnotes: &[FootnoteRange], line_end: impl Fn(usize) -> usize, spans: &mut Vec<Span>) {
+fn footnote_spans(footnotes: &[FootnoteRange], ctx: &Context, line_end: impl Fn(usize) -> usize, spans: &mut Vec<Span>) {
     let mut numbers: HashMap<&str, u32> = HashMap::new();
-    for (_, label, _) in footnotes.iter().filter(|f| f.2.is_none()) {
+    let here = footnotes.iter().filter(|f| f.2.is_none()).map(|f| f.1.as_str());
+    for label in ctx.before.iter().map(String::as_str).chain(here).chain(ctx.after.iter().map(String::as_str)) {
         let next = numbers.len() as u32 + 1;
         numbers.entry(label).or_insert(next);
     }
@@ -847,6 +881,15 @@ fn code_spans(text: &str, lang: code::Lang, lines: impl Iterator<Item = Range<us
             l += 1;
         }
     }
+}
+
+/// The last line of the front matter, if the note starts with one.
+fn front_matter(text: &str, line_bytes: &[usize], line_end: &dyn Fn(usize) -> usize) -> Option<usize> {
+    let fence = |l: usize| text[line_bytes[l]..line_end(l)].trim_end() == "---";
+    if line_bytes.len() < 2 || !fence(0) {
+        return None;
+    }
+    (1..line_bytes.len()).find(|&l| fence(l))
 }
 
 /// Length of the `> ` markers before a line that is `depth` quotes deep.

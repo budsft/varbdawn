@@ -276,6 +276,10 @@ private:
     /// (or all when `force`); returns whether any did. Must not edit the
     /// document (safe inside contentsChange).
     bool applyLayoutFormats(bool force);
+    /// Lines to check in the next applyLayoutFormats(false), besides those
+    /// the cursor's markup was and is shown on, tables and embeds;
+    /// `m_formatAll`: all.
+    void noteChangedLines();
     void formatBlock(QTextBlock &block, int line);
     struct StyledRange {
         int start, length;
@@ -291,7 +295,10 @@ private:
     quint32 revealKey(int line) const;
     /// Block formats (spacing, indents) — edits the document, so deferred.
     void applyBlockFormats();
-    void scheduleBlockFormats();
+    /// `all`: every line, else those noted as changed and the special ones.
+    void scheduleBlockFormats(bool all = true);
+    /// The line at height `y` of the TextEdit, or the nearest.
+    QTextBlock blockAt(qreal y) const;
     void scheduleDecorations();
     void decorate();
     void updateReveal();
@@ -440,6 +447,14 @@ private:
     int m_typedSpace = -1;   // the cursor is behind a space just typed here
     int m_settled = 0;       // the cursor, as of the last leaveGap()
     bool m_nested = false;
+    QList<std::pair<int, int>> m_dirtyLines;
+    bool m_formatAll = true;
+    bool m_lastAnalysisAll = true;
+    QList<std::pair<int, int>> m_blockLines;
+    bool m_blockAll = true;
+    // Lines whose markup was shown when formats were last applied.
+    int m_shownLine = -1;
+    int m_shownLine2 = -1;
     bool m_makingRoom = false;
     QString m_section; // of an openEmbed()
     bool m_excerpt = false;

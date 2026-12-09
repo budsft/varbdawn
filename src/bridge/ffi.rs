@@ -66,6 +66,16 @@ pub mod ffi {
         end: u32,
     }
 
+    /// Lines the last analysis looked at again: `from..to`, `delta` more than
+    /// before; or `all`.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct ChangedLines {
+        all: bool,
+        from: u32,
+        to: u32,
+        delta: i32,
+    }
+
     #[derive(Clone, Debug, Default)]
     struct EmbedTarget {
         wiki: bool,
@@ -180,6 +190,7 @@ pub mod ffi {
         // ---- analysis
         fn analyze(self: &mut Engine);
         fn lines(self: &Engine) -> &[LineInfo];
+        fn changed_lines(self: &Engine) -> ChangedLines;
         fn segs(self: &Engine) -> &[Seg];
         fn words(self: &Engine) -> u32;
         fn chars(self: &Engine) -> u32;

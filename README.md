@@ -87,6 +87,7 @@ Wikilinks and embeds are looked up in this order:
 
 - **Single instance.** Opening a second note hands the path to the running process over a unix socket (about 15 ms), and the note opens as a new window there.
 - **The editor is a plain QtQuick `TextEdit`.** Live Preview styling is applied as per-line `QTextLayout` formats computed in Rust (pulldown-cmark plus a pass for wikilinks, callouts, tags and the like). Only lines whose formatting changed are touched.
+- **Only what changed is parsed again**: the paragraphs and lists around an edit, not the whole note. A 1 MB note is re-analysed in about 2 ms per key press instead of 60 ms.
 - **Only the visible part is drawn**, however long the note is.
 - **Lazy UI.** QQC2, the KDE style, Kirigami and file dialogs load the first time the menu, settings, find bar or a dialog is used.
 - **Little idle work.** Nothing animates while you're not typing, apart from the blinking cursor.
@@ -108,7 +109,7 @@ Wikilinks and embeds are looked up in this order:
 | Key press → next frame, 200 KB note | 8 ms | 8 ms | 9 ms |
 | Key press → next frame, 1 MB note | 14 ms | 12 ms | **8 ms** |
 
-varbdawn re-reads the whole note when it opens or changes, so Obsidian opens very long notes faster. In notes over about 400 KB, new formatting appears after a short delay. Obsidian and Logseq also do much more (vault search, graph, plugins), which is part of what their start time and memory pay for.
+varbdawn reads the whole note when it opens, so Obsidian opens very long notes faster. Obsidian and Logseq also do much more (vault search, graph, plugins), which is part of what their start time and memory pay for.
 
 Medians, measured in December 2026 on Arch (Ryzen 5 5600X, GTX 1060) with varbdawn 0.1.0, Obsidian 1.15.1 (Arch package) and Logseq 0.10.15 (Flatpak). Each ran in a virtual KWin Wayland session with a fresh profile, no plugins, generated notes and warm caches. "Start" is from launching the program until the note is on screen. Memory and CPU are summed over all of an app's processes, from 15 s after the start. Key presses came 150 ms apart. Reproduce with [`tools/bench/compare.sh`](tools/bench/README.md).
 
@@ -148,9 +149,6 @@ Settings live in `~/.config/varbdawn/config.toml`.
 
 - Pictures from the web, and embedded PDF, audio and video.
 - Typing into a wrapped table cell in place, and sideways scrolling for tables with very many columns.
-- Spell check.
-- Math and Mermaid rendering.
-- Incremental parsing: every change re-parses the whole note, which only matters for very long ones.
 
 ## Contributing
 

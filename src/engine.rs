@@ -1,7 +1,7 @@
 //! Per-window editor state behind the C++ `MdEditor`: text mirror + undo,
 //! markdown analysis, smart edits and the file on disk.
 
-use crate::bridge::ffi::{CalloutHit, CalloutType, Cell, EditOp, EditResult, Embed, EmbedTarget, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg, Table, TableRow};
+use crate::bridge::ffi::{CalloutHit, CalloutType, Cell, ChangedLines, EditOp, EditResult, Embed, EmbedTarget, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg, Table, TableRow};
 use crate::doc::{self, FileState};
 use crate::edit::{self, Edit, Prefs};
 use crate::link;
@@ -26,12 +26,15 @@ pub struct Engine {
     /// Revision of the text that matches the file on disk.
     saved_rev: u64,
     pending_reload: Vec<u16>,
+    /// Whether `analysis` belongs to an earlier version of the text.
+    analyzed: bool,
+    changed: ChangedLines,
     /// The text is an excerpt shown in another note; never saved.
     excerpt: bool,
 }
 
 pub fn engine_new() -> Box<Engine> {
-    Box::new(Engine { text: TextModel::default(), analysis: Analysis::default(), prefs: Prefs::default(), file: None, saved_rev: 0, pending_reload: Vec::new(), excerpt: false })
+    Box::new(Engine { text: TextModel::default(), analysis: Analysis::default(), prefs: Prefs::default(), file: None, saved_rev: 0, pending_reload: Vec::new(), analyzed: false, changed: ChangedLines::default(), excerpt: false })
 }
 
 pub fn callout_types() -> Vec<CalloutType> {
@@ -85,8 +88,24 @@ impl Engine {
 
     // ---- analysis
     pub fn analyze(&mut self) {
-        let s = String::from_utf16_lossy(self.text.text());
-        self.analysis = md::analyze(&s);
+        let dirty = self.text.take_dirty();
+        self.changed = ChangedLines { all: true, ..Default::default() };
+        if !self.analyzed {
+            self.analyzed = true;
+            self.analysis = md::analyze(&String::from_utf16_lossy(self.text.text()));
+        } else if let Some(d) = dirty {
+            let (a, changed) = md::reanalyze(std::mem::take(&mut self.analysis), self.text.text(), d);
+            self.analysis = a;
+            if let Some((from, to, delta)) = changed {
+                self.changed = ChangedLines { all: false, from: from as u32, to: to as u32, delta: delta as i32 };
+            }
+        } else {
+            self.changed = ChangedLines::default();
+        }
+    }
+
+    pub fn changed_lines(&self) -> ChangedLines {
+        self.changed
     }
 
     pub fn lines(&self) -> &[LineInfo] {
