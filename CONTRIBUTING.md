@@ -38,6 +38,7 @@ Also useful:
 
 ```
 src/md/        markdown analysis → per-line styles (pulldown-cmark + Obsidian syntax)
+src/md/incremental.rs  re-parsing only what an edit touched (tests compare it with a full parse)
 src/md/code.rs highlighting of code blocks; a new language is usually one more entry in `SPECS`
 src/text.rs    text mirror and undo/redo (QTextDocument's own undo is off)
 src/link.rs    taking links apart and rebuilding them (link editor)

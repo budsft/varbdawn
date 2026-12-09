@@ -446,8 +446,11 @@ void MdEditor::onContentsChange(int pos, int removed, int added)
         m_engine->resync(toSlice(fullText()), !m_replaying, size_t(m_cursor));
 
     m_writeError = false;
-    if (m_engine->text_len() > 400000)
-        m_analyzeTimer.start(); // coalesce fast typing in very large notes
+    // Only the lines around a change are analysed again, unless something
+    // could have changed further away; in long notes that is worth waiting
+    // for the next key press.
+    if (m_engine->text_len() > 400000 && m_lastAnalysisAll)
+        m_analyzeTimer.start();
     else
         analyzeAndFormat();
     restartAutosave();
@@ -458,13 +461,15 @@ void MdEditor::analyzeAndFormat()
     if (!m_doc)
         return;
     m_engine->analyze();
+    noteChangedLines();
     if (int(m_engine->lines().size()) != m_doc->blockCount()) {
         // Mirror out of sync (e.g. U+2028 from an input method): resync.
         m_engine->resync(toSlice(fullText()), false, size_t(m_cursor));
         m_engine->analyze();
+        m_formatAll = true;
     }
     applyLayoutFormats(false);
-    scheduleBlockFormats();
+    scheduleBlockFormats(false);
     scheduleDecorations();
     for (const Embed &e : m_engine->embeds()) {
         if (!m_embedFiles.contains(embedId(e.wiki, e.target))) {
@@ -799,6 +804,34 @@ void MdEditor::formatBlock(QTextBlock &block, int line)
     block.layout()->setFormats(ranges);
 }
 
+void MdEditor::noteChangedLines()
+{
+    const ChangedLines c = m_engine->changed_lines();
+    m_lastAnalysisAll = c.all;
+    if (c.all) {
+        m_formatAll = m_blockAll = true;
+        return;
+    }
+    if (c.from == c.to && c.delta == 0)
+        return;
+    // Lines behind the change moved.
+    auto move = [&](int &l) {
+        if (l >= int(c.to) - c.delta)
+            l += c.delta;
+        else if (l >= int(c.from))
+            l = int(c.from);
+    };
+    move(m_shownLine);
+    move(m_shownLine2);
+    for (QList<std::pair<int, int>> *list : {&m_dirtyLines, &m_blockLines}) {
+        for (auto &[from, to] : *list) {
+            move(from);
+            move(to);
+        }
+        list->append({int(c.from), int(c.to)});
+    }
+}
+
 bool MdEditor::applyLayoutFormats(bool force)
 {
     if (!m_doc)
@@ -816,24 +849,49 @@ bool MdEditor::applyLayoutFormats(bool force)
             m_doc->markContentsDirty(runStart, runEnd - runStart);
         runStart = runEnd = -1;
     };
-    int i = 0;
-    for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
-        // Equal keys mean equal formats, so a line can't keep showing markup
-        // that the cursor has left.
-        const RowLayout *row = rowOf(i);
-        const int key = int(lines[size_t(i)].hash ^ revealKey(i) ^ embedKey(i) ^ (row ? row->key : 0));
-        if (!force && b.userState() == key)
-            continue;
-        any = true;
-        changed.append(b);
-        formatBlock(b, i);
-        b.setUserState(key);
-        if (runStart >= 0 && b.position() <= runEnd) {
-            runEnd = b.position() + b.length();
-        } else {
-            flush();
-            runStart = b.position();
-            runEnd = b.position() + b.length();
+    // Which lines to look at: all, or those whose formats may have changed.
+    QList<std::pair<int, int>> ranges;
+    if (force || m_formatAll) {
+        ranges.append({0, m_doc->blockCount()});
+    } else {
+        ranges = m_dirtyLines;
+        if (m_shownLine >= 0)
+            ranges.append({m_shownLine, m_shownLine2 + 1});
+        if (m_revealLine >= 0)
+            ranges.append({m_revealLine, m_revealLine2 + 1});
+        for (const TableLayout &t : std::as_const(m_tables))
+            ranges.append({t.first, t.first + int(t.rows.size())});
+        for (const Embed &e : m_engine->embeds())
+            ranges.append({int(e.line), int(e.line) + 1});
+        std::sort(ranges.begin(), ranges.end());
+    }
+    m_formatAll = false;
+    m_dirtyLines.clear();
+    m_shownLine = m_mode == 0 ? m_revealLine : -1;
+    m_shownLine2 = m_mode == 0 ? m_revealLine2 : -1;
+    int i = -1;
+    QTextBlock b;
+    for (const auto &[from, to] : std::as_const(ranges)) {
+        for (int at = std::max({from, i + 1, 0}); at < std::min(to, m_doc->blockCount()); ++at) {
+            b = at == i + 1 && b.isValid() ? b.next() : m_doc->findBlockByNumber(at);
+            i = at;
+            // Equal keys mean equal formats, so a line can't keep showing
+            // markup that the cursor has left.
+            const RowLayout *row = rowOf(i);
+            const int key = int(lines[size_t(i)].hash ^ revealKey(i) ^ embedKey(i) ^ (row ? row->key : 0));
+            if (!force && b.userState() == key)
+                continue;
+            any = true;
+            changed.append(b);
+            formatBlock(b, i);
+            b.setUserState(key);
+            if (runStart >= 0 && b.position() <= runEnd) {
+                runEnd = b.position() + b.length();
+            } else {
+                flush();
+                runStart = b.position();
+                runEnd = b.position() + b.length();
+            }
         }
     }
     flush();
@@ -887,7 +945,7 @@ void MdEditor::updateReveal()
         m_quietPos = -1;
     if (applyLayoutFormats(false)) {
         if (!m_engine->embeds().empty() || !m_tables.isEmpty())
-            scheduleBlockFormats(); // a line with nothing but a picture has no height
+            scheduleBlockFormats(false); // a line with nothing but a picture has no height
         scheduleDecorations();
     }
     if (m_selStart == m_selEnd && m_cursor != m_settled)
@@ -896,8 +954,9 @@ void MdEditor::updateReveal()
 
 // ---------------------------------------------------------------- block formats
 
-void MdEditor::scheduleBlockFormats()
+void MdEditor::scheduleBlockFormats(bool all)
 {
+    m_blockAll |= all;
     if (!m_blockFmtTimer.isActive())
         m_blockFmtTimer.start();
 }
@@ -931,112 +990,133 @@ void MdEditor::applyBlockFormats()
             top += 2 * kTablePadY * m_scale;
         return top;
     };
-    for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
-        const LineInfo &li = lines[size_t(i)];
-        // Reading view drops the fence lines. Live Preview only blanks their
-        // text, so a code block keeps its size when the cursor leaves it.
-        const bool fenceHidden = li.kind == K::Fence && m_mode == 2;
-        const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64) ^ (fenceHidden << 9)) | 1;
-        auto *bd = static_cast<BlockData *>(b.userData());
-        // The room for embeds depends on more than the line.
-        const RowLayout *row = rowOf(i);
-        if (bd && bd->blockKey == key && !(li.flags & F::Embed) && !row)
-            continue;
+    // All lines, or those that changed and those whose room depends on more.
+    QList<std::pair<int, int>> ranges;
+    if (m_blockAll) {
+        ranges.append({0, m_doc->blockCount()});
+    } else {
+        for (const auto &[from, to] : std::as_const(m_blockLines))
+            ranges.append({from - 1, to}); // a callout's last line depends on the next
+        for (const TableLayout &t : std::as_const(m_tables))
+            ranges.append({t.first, t.first + int(t.rows.size())});
+        for (const Embed &e : m_engine->embeds())
+            ranges.append({int(e.line), int(e.line) + 1});
+        std::sort(ranges.begin(), ranges.end());
+    }
+    m_blockAll = false;
+    m_blockLines.clear();
+    i = -1;
+    QTextBlock b;
+    for (const auto &[from, to] : std::as_const(ranges)) {
+        for (int at = std::max({from, i + 1, 0}); at < std::min(to, m_doc->blockCount()); ++at) {
+            b = at == i + 1 && b.isValid() ? b.next() : m_doc->findBlockByNumber(at);
+            i = at;
+            const LineInfo &li = lines[size_t(i)];
+            // Reading view drops the fence lines. Live Preview only blanks their
+            // text, so a code block keeps its size when the cursor leaves it.
+            const bool fenceHidden = li.kind == K::Fence && m_mode == 2;
+            const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64) ^ (fenceHidden << 9)) | 1;
+            auto *bd = static_cast<BlockData *>(b.userData());
+            // The room for embeds depends on more than the line.
+            const RowLayout *row = rowOf(i);
+            if (bd && bd->blockKey == key && !(li.flags & F::Embed) && !row)
+                continue;
 
-        QTextBlockFormat f;
-        qreal lh = kLineHeight * m_fontPx;
-        const qreal top = topMargin(i);
-        qreal bottom = 0, left = 0, right = 0, indent = 0;
-        if (li.kind == K::Heading) {
-            const int lv = std::clamp<int>(li.level, 1, 6);
-            lh = kHLine[lv] * m_fontPx * kHSize[lv];
-        } else if (li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm || li.kind == K::FmFence) {
-            lh = kLineHeight * m_fontPx * kSmaller;
-            left = right = kCodePadX * m_scale;
-            if (li.flags & F::BlockLast)
-                bottom = kCodePadY * m_scale;
-        }
-        if (li.quote > 0) {
-            if (li.flags & F::Callout) {
-                left += (kCalloutPadL + (li.quote - 1) * kQuoteIndent) * m_scale;
-                right += kCalloutPad * m_scale;
-                if ((li.flags & F::CalloutHead) && m_mode != 1)
-                    left += iconSlot();
-                const bool last = size_t(i + 1) >= lines.size() || !(lines[size_t(i + 1)].flags & F::Callout)
-                                  || (lines[size_t(i + 1)].flags & F::CalloutHead);
-                if (last)
-                    bottom += kCalloutPad * m_scale;
-            } else {
-                left += li.quote * kQuoteIndent * m_scale;
+            QTextBlockFormat f;
+            qreal lh = kLineHeight * m_fontPx;
+            const qreal top = topMargin(i);
+            qreal bottom = 0, left = 0, right = 0, indent = 0;
+            if (li.kind == K::Heading) {
+                const int lv = std::clamp<int>(li.level, 1, 6);
+                lh = kHLine[lv] * m_fontPx * kHSize[lv];
+            } else if (li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm || li.kind == K::FmFence) {
+                lh = kLineHeight * m_fontPx * kSmaller;
+                left = right = kCodePadX * m_scale;
+                if (li.flags & F::BlockLast)
+                    bottom = kCodePadY * m_scale;
             }
-        }
-        if (m_mode != 1 && (li.list == L::Bullet || li.list == L::Ordered || li.list == L::Task || li.list == L::TaskDone)) {
-            // Hanging indent: wrapped lines line up with the item text.
-            const QString line = b.text();
-            qreal w = 0;
-            const int upto = std::min<int>(li.text_start, line.size());
-            int qskip = 0;
             if (li.quote > 0) {
-                // The `> ` prefix is collapsed; don't count it.
-                while (qskip < upto && (line[qskip] == QLatin1Char('>') || line[qskip] == QLatin1Char(' ')))
-                    ++qskip;
+                if (li.flags & F::Callout) {
+                    left += (kCalloutPadL + (li.quote - 1) * kQuoteIndent) * m_scale;
+                    right += kCalloutPad * m_scale;
+                    if ((li.flags & F::CalloutHead) && m_mode != 1)
+                        left += iconSlot();
+                    const bool last = size_t(i + 1) >= lines.size() || !(lines[size_t(i + 1)].flags & F::Callout)
+                                      || (lines[size_t(i + 1)].flags & F::CalloutHead);
+                    if (last)
+                        bottom += kCalloutPad * m_scale;
+                } else {
+                    left += li.quote * kQuoteIndent * m_scale;
+                }
             }
-            // Task lines: the `- ` before the box is collapsed.
-            const bool task = li.list == L::Task || li.list == L::TaskDone;
-            const int boxStart = line.indexOf(QLatin1Char('['), li.marker_start);
-            for (int k = qskip; k < upto; ++k) {
-                if (task && k >= li.marker_start && k < boxStart)
-                    continue;
-                if (line[k] == QLatin1Char('\t'))
-                    w = (std::floor(w / tab) + 1) * tab;
-                else
-                    w += fm.horizontalAdvance(line[k]);
+            if (m_mode != 1 && (li.list == L::Bullet || li.list == L::Ordered || li.list == L::Task || li.list == L::TaskDone)) {
+                // Hanging indent: wrapped lines line up with the item text.
+                const QString line = b.text();
+                qreal w = 0;
+                const int upto = std::min<int>(li.text_start, line.size());
+                int qskip = 0;
+                if (li.quote > 0) {
+                    // The `> ` prefix is collapsed; don't count it.
+                    while (qskip < upto && (line[qskip] == QLatin1Char('>') || line[qskip] == QLatin1Char(' ')))
+                        ++qskip;
+                }
+                // Task lines: the `- ` before the box is collapsed.
+                const bool task = li.list == L::Task || li.list == L::TaskDone;
+                const int boxStart = line.indexOf(QLatin1Char('['), li.marker_start);
+                for (int k = qskip; k < upto; ++k) {
+                    if (task && k >= li.marker_start && k < boxStart)
+                        continue;
+                    if (line[k] == QLatin1Char('\t'))
+                        w = (std::floor(w / tab) + 1) * tab;
+                    else
+                        w += fm.horizontalAdvance(line[k]);
+                }
+                left += w;
+                indent = -w;
             }
-            left += w;
-            indent = -w;
-        }
-        // Embedded files go into the space below the line; alone in a list item,
-        // beside its marker.
-        const bool bare = onlyFiles(i);
-        if (const qreal files = placeEmbeds(i, m_textWidth - left - right - embedIndent(b), nullptr); files > 0) {
-            const qreal gap = kEmbedGap * m_scale;
-            // Of two margins that meet, only the larger one counts.
-            const qreal next = size_t(i + 1) < lines.size() ? topMargin(i + 1) : 0;
-            bottom += (bare && li.list != L::None ? std::max<qreal>(0, files - lh) : files + gap / 2) + std::max(gap, next);
-        }
-        if (row) {
-            const qreal pad = 2 * kTablePadY * m_scale;
-            const RowLayout *next = rowOf(i + 1);
-            left += kTablePadX * m_scale + (li.list == L::Cont ? tableInsets(b).first - left : 0);
-            if (row->mode == DrawnRow)
-                bottom += row->height - 1;
-            // The hidden delimiter row takes one pixel.
-            bottom += row->mode == HiddenRow ? 0 : next && next->mode == HiddenRow ? pad - 1 : next ? pad : pad / 2 + 1;
-            f.setNonBreakableLines(row->mode == GridRow);
-        }
-        if (fenceHidden || (bare && li.list == L::None) || (row && (row->mode == DrawnRow || row->mode == HiddenRow)))
-            f.setLineHeight(1, QTextBlockFormat::FixedHeight);
-        else
-            f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
-        f.setTopMargin(top);
-        f.setBottomMargin(bottom);
-        f.setLeftMargin(left);
-        f.setRightMargin(right);
-        f.setTextIndent(indent);
+            // Embedded files go into the space below the line; alone in a list item,
+            // beside its marker.
+            const bool bare = onlyFiles(i);
+            if (const qreal files = placeEmbeds(i, m_textWidth - left - right - embedIndent(b), nullptr); files > 0) {
+                const qreal gap = kEmbedGap * m_scale;
+                // Of two margins that meet, only the larger one counts.
+                const qreal next = size_t(i + 1) < lines.size() ? topMargin(i + 1) : 0;
+                bottom += (bare && li.list != L::None ? std::max<qreal>(0, files - lh) : files + gap / 2) + std::max(gap, next);
+            }
+            if (row) {
+                const qreal pad = 2 * kTablePadY * m_scale;
+                const RowLayout *next = rowOf(i + 1);
+                left += kTablePadX * m_scale + (li.list == L::Cont ? tableInsets(b).first - left : 0);
+                if (row->mode == DrawnRow)
+                    bottom += row->height - 1;
+                // The hidden delimiter row takes one pixel.
+                bottom += row->mode == HiddenRow ? 0 : next && next->mode == HiddenRow ? pad - 1 : next ? pad : pad / 2 + 1;
+                f.setNonBreakableLines(row->mode == GridRow);
+            }
+            if (fenceHidden || (bare && li.list == L::None) || (row && (row->mode == DrawnRow || row->mode == HiddenRow)))
+                f.setLineHeight(1, QTextBlockFormat::FixedHeight);
+            else
+                f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
+            f.setTopMargin(top);
+            f.setBottomMargin(bottom);
+            f.setLeftMargin(left);
+            f.setRightMargin(right);
+            f.setTextIndent(indent);
 
-        const QTextBlockFormat old = b.blockFormat();
-        if (old.lineHeight() != f.lineHeight() || old.lineHeightType() != f.lineHeightType()
-            || old.topMargin() != top || old.bottomMargin() != bottom || old.leftMargin() != left
-            || old.rightMargin() != right || old.textIndent() != indent || old.nonBreakableLines() != f.nonBreakableLines()) {
-            cur.setPosition(b.position());
-            cur.setBlockFormat(f);
-            any = true;
+            const QTextBlockFormat old = b.blockFormat();
+            if (old.lineHeight() != f.lineHeight() || old.lineHeightType() != f.lineHeightType()
+                || old.topMargin() != top || old.bottomMargin() != bottom || old.leftMargin() != left
+                || old.rightMargin() != right || old.textIndent() != indent || old.nonBreakableLines() != f.nonBreakableLines()) {
+                cur.setPosition(b.position());
+                cur.setBlockFormat(f);
+                any = true;
+            }
+            if (!bd) {
+                bd = new BlockData;
+                b.setUserData(bd);
+            }
+            bd->blockKey = key;
         }
-        if (!bd) {
-            bd = new BlockData;
-            b.setUserData(bd);
-        }
-        bd->blockKey = key;
     }
     cur.endEditBlock();
     m_formatting = false;
@@ -1045,6 +1125,21 @@ void MdEditor::applyBlockFormats()
 }
 
 // ---------------------------------------------------------------- decorations
+
+QTextBlock MdEditor::blockAt(qreal y) const
+{
+    // The layout's own hitTest() goes through the lines one by one.
+    QAbstractTextDocumentLayout *lay = m_doc->documentLayout();
+    int lo = 0, hi = m_doc->blockCount() - 1;
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (lay->blockBoundingRect(m_doc->findBlockByNumber(mid)).top() <= y)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return m_doc->findBlockByNumber(lo);
+}
 
 void MdEditor::scheduleDecorations()
 {
@@ -1064,8 +1159,7 @@ void MdEditor::decorate()
         const auto segs = m_engine->segs();
         QAbstractTextDocumentLayout *lay = m_doc->documentLayout();
         const qreal top = m_vpTop - m_vpHeight, bottom = m_vpTop + 2 * m_vpHeight;
-        int pos = lay->hitTest(QPointF(1, std::max<qreal>(0, top)), Qt::FuzzyHit);
-        QTextBlock b = m_doc->findBlock(std::max(0, pos));
+        QTextBlock b = blockAt(top);
         if (!b.isValid())
             b = m_doc->begin();
         // Start a little earlier so groups (code blocks, quotes) that begin
@@ -2032,7 +2126,7 @@ void MdEditor::layoutEmbeds()
     QTextBlock seen;
     qreal before = 0;
     if (m_vpTop > 0) {
-        seen = m_doc->findBlock(std::max(0, lay->hitTest(QPointF(1, m_vpTop), Qt::FuzzyHit)));
+        seen = blockAt(m_vpTop);
         before = lay->blockBoundingRect(seen).top();
     }
     m_makingRoom = true;

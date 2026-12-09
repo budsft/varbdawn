@@ -36,6 +36,17 @@ pub struct Op {
     pub insert: Vec<u16>,
 }
 
+/// What changed since the analysis last looked: `start..end` of the text as
+/// it is now, which was `delta` units shorter before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dirty {
+    pub start: usize,
+    pub end: usize,
+    pub delta: isize,
+    /// Everything (a new text).
+    pub all: bool,
+}
+
 #[derive(Default)]
 pub struct TextModel {
     text: Vec<u16>,
@@ -49,6 +60,7 @@ pub struct TextModel {
     compound: u32,
     /// Bumped on every change; compared against the saved revision.
     revision: u64,
+    dirty: Option<Dirty>,
 }
 
 impl TextModel {
@@ -60,9 +72,34 @@ impl TextModel {
         self.revision
     }
 
+    /// What changed since the last call.
+    pub fn take_dirty(&mut self) -> Option<Dirty> {
+        self.dirty.take()
+    }
+
+    fn mark(&mut self, pos: usize, removed: usize, added: usize) {
+        let d = match self.dirty {
+            Some(d) if d.all => d,
+            Some(d) => {
+                // Where the earlier range ends now.
+                let end = if d.end <= pos {
+                    d.end
+                } else if d.end >= pos + removed {
+                    d.end - removed + added
+                } else {
+                    pos + added
+                };
+                Dirty { start: d.start.min(pos), end: end.max(pos + added), delta: d.delta + added as isize - removed as isize, all: false }
+            }
+            None => Dirty { start: pos, end: pos + added, delta: added as isize - removed as isize, all: false },
+        };
+        self.dirty = Some(d);
+    }
+
     /// Replace everything and forget history (file load / reload).
     pub fn reset(&mut self, text: Vec<u16>) {
         self.text = text;
+        self.dirty = Some(Dirty { start: 0, end: 0, delta: 0, all: true });
         self.undo.clear();
         self.redo.clear();
         self.last_edit = None;
@@ -82,6 +119,7 @@ impl TextModel {
             return true; // formatting only
         }
         self.text.splice(pos..pos + removed, added.iter().copied());
+        self.mark(pos, removed, added.len());
         self.revision += 1;
         if record {
             self.record(Change { pos, removed: old, added: added.to_vec() }, cursor_before);
@@ -99,6 +137,7 @@ impl TextModel {
         let max_suf = a.len().min(b.len()) - pre;
         let suf = a.iter().rev().zip(b.iter().rev()).take(max_suf).take_while(|(x, y)| x == y).count();
         let change = Change { pos: pre, removed: a[pre..a.len() - suf].to_vec(), added: b[pre..b.len() - suf].to_vec() };
+        self.mark(change.pos, change.removed.len(), change.added.len());
         self.text = full;
         self.revision += 1;
         if record && (!change.removed.is_empty() || !change.added.is_empty()) {
@@ -268,6 +307,25 @@ mod tests {
         assert!(m.can_redo());
         m.apply_change(0, 0, &u("b"), true, 0);
         assert!(!m.can_redo());
+    }
+
+    #[test]
+    fn tracks_what_changed() {
+        let mut m = TextModel::default();
+        m.reset(u("hello world"));
+        assert!(m.take_dirty().unwrap().all);
+        assert_eq!(m.take_dirty(), None);
+        m.apply_change(6, 5, &u("there"), true, 0); // hello there
+        m.apply_change(0, 0, &u(">> "), true, 0); // >> hello there
+        let d = m.take_dirty().unwrap();
+        assert_eq!((d.start, d.end, d.delta, d.all), (0, 14, 3, false));
+        m.apply_change(5, 3, &u(""), true, 0); // >> he there
+        m.apply_change(2, 1, &u("~~"), true, 0); // >>~~he there
+        assert_eq!(m.text(), &u(">>~~he there")[..]);
+        let d = m.take_dirty().unwrap();
+        assert_eq!((d.start, d.end, d.delta), (2, 6, -2));
+        m.resync(u(">>~~he thereX"), true, 0);
+        assert_eq!(m.take_dirty().map(|d| (d.start, d.end, d.delta)), Some((12, 13, 1)));
     }
 
     #[test]

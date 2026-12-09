@@ -109,6 +109,14 @@ fn frontmatter_hr_table() {
     assert_eq!(a.lines[8].kind, kind::TABLE);
     assert_eq!(a.lines[9].kind, kind::TABLE_DELIM);
     assert!(has(&a, 8, 0, 1, style::MARKER));
+    // Only at the start: two rules with text between are rules.
+    let b = analyze("text\n\n---\nmore: text\n---\n");
+    assert_eq!([b.lines[2].kind, b.lines[3].kind, b.lines[4].kind], [kind::HR, kind::PARA, kind::HR]);
+    let c = analyze("---\nx: é ok\n---\n# Title\n");
+    assert_eq!((c.lines[1].kind, c.lines[3].kind), (kind::FM, kind::HEADING));
+    assert_eq!(c.headings.len(), 1);
+    // Not closed (yet).
+    assert_eq!(analyze("---\ntitle: x\n").lines[0].kind, kind::HR);
 }
 
 #[test]
@@ -252,3 +260,5 @@ fn callout_heads() {
     assert_eq!(obsidian::callout_title("NOTE"), "Note");
     assert_eq!(obsidian::callout_title("my-own"), "My own");
 }
+
+

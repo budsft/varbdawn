@@ -207,6 +207,37 @@ Item {
         edit.select(0, 8);
         mouse.wait(20);
         want("second line left", 1, "one two three");
+        // Lines that move: only those around a change are formatted again.
+        edit.text = "top\n\npara\n\nsome **bold** here\n\n```\ncode\n```\n\nend";
+        edit.cursorPosition = edit.text.indexOf("bold");
+        mouse.wait(20);
+        want("markup shown", 4, "some **bold** here");
+        typeText("\n");
+        edit.insert(0, "new\n\nlines\n\n");
+        mouse.wait(20);
+        edit.cursorPosition = 0;
+        mouse.wait(20);
+        want("moved line hides it again", 9, "bold** here");
+        want("and the one before it", 8, "some **"); // nothing closes it any more
+        edit.cursorPosition = edit.text.indexOf("code");
+        mouse.wait(20);
+        want("fence shows", 11, "```");
+        edit.remove(0, 13);
+        mouse.wait(20);
+        edit.cursorPosition = edit.text.length;
+        mouse.wait(20);
+        want("fence hidden after moving up", 7, "");
+        // A fence opened far above changes everything below it.
+        edit.text = "a\n\n" + "**b** line\n\n".repeat(300) + "end";
+        edit.cursorPosition = 0;
+        mouse.wait(20);
+        edit.insert(3, "```\n");
+        mouse.wait(40);
+        want("whole note is code", 401, "**b** line");
+        edit.remove(3, 7);
+        mouse.wait(40);
+        want("and back", 400, "b line");
+        synced("moving lines");
     }
     function clicks() {
         const line = "Some `code` then **bold** and plain words here";
