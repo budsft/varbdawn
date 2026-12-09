@@ -572,8 +572,8 @@ Item {
         check("embedded text follows its file", until(() => shownEmbeds()[1].h > part + 40), shownEmbeds()[1].h + " vs " + part);
 
         // A note far above the view grows: what is in view stays there.
-        const long = "top\n\n![[varbdawn-selftest-other]]\n\n" + "line of text\n".repeat(200) + "\nend";
-        reset(long, 0);
+        const far = "top\n\n![[varbdawn-selftest-other]]\n\n" + "line of text\n".repeat(200) + "\nend";
+        reset(far, 0);
         until(() => shownEmbeds().length === 1 && shownEmbeds()[0].h !== 72);
         flick.contentY = 2000;
         mouse.wait(60);
