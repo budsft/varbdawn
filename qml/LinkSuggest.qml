@@ -61,8 +61,22 @@ Item {
             return false;
         const name = e.folder ? e.label : link.embed && !e.note ? e.name : e.label;
         selected = 0;
-        md.completeLink(link.start, link.end, folder + name, link.closed);
+        md.completeLink(link.start, link.end, tidy(folder + name), link.closed);
         return true;
+    }
+    /// `example/../` is where it started: going up out of a folder that was
+    /// gone into leaves no trace in the link. Leading `../` stay.
+    function tidy(path) {
+        const out = [];
+        for (const part of path.split("/")) {
+            const last = out[out.length - 1];
+            if (part === ".." && out.length > 0 && last !== ".." && last !== "." && last !== "")
+                out.pop();
+            else
+                out.push(part);
+        }
+        // A folder keeps its `/`; going up to the note's own folder leaves "".
+        return out.join("/");
     }
     /// Keys the list takes while it is open; returns whether it did.
     function key(k) {

@@ -2016,7 +2016,8 @@ void MdEditor::completeLink(int start, int end, const QString &text, bool closed
 {
     if (!m_doc || readOnly() || start < 0 || end < start)
         return;
-    const bool folder = text.endsWith(QLatin1Char('/'));
+    // "" is the note's own folder, after going up out of one.
+    const bool folder = text.isEmpty() || text.endsWith(QLatin1Char('/'));
     EditResult r;
     r.valid = true;
     EditOp op;

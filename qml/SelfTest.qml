@@ -542,14 +542,34 @@ Item {
         press(Qt.Key_Tab);
         until(() => shown() && shown().includes("Inner note"));
         check("links: into a folder", edit.text.endsWith("[[sub/]]") && JSON.stringify(shown()) === JSON.stringify(["../", "Inner note"]), JSON.stringify(shown()));
+        // Up and back in again, twice: no `sub/../sub/` piles up.
+        for (let i = 0; i < 2; i++) {
+            press(Qt.Key_Return);
+            until(() => shown() && shown().includes("apple"));
+            check("links: back up out of the folder", edit.text.endsWith("and [[]]"), JSON.stringify(edit.text));
+            typeText("s");
+            until(() => shown() && shown()[0] === "sub/");
+            press(Qt.Key_Tab);
+            until(() => shown() && shown().includes("Inner note"));
+            check("links: and into it again", edit.text.endsWith("and [[sub/]]"), JSON.stringify(edit.text));
+        }
         press(Qt.Key_Down);
         press(Qt.Key_Return);
         check("links: note in a folder", edit.text.endsWith("and [[sub/Inner note]]"), JSON.stringify(edit.text));
         typeText(" [[../");
         until(() => shown() && shown().includes("outside"));
         check("links: the folder above", shown().includes("here/") && shown().includes("outside"), JSON.stringify(shown()));
+        press(Qt.Key_Down);
+        press(Qt.Key_Return); // here/
+        until(() => shown() && shown().includes("apple"));
+        press(Qt.Key_Return); // ../
+        until(() => shown() && shown().includes("outside"));
+        check("links: up again from a folder above", edit.text.endsWith("[[../]]"), JSON.stringify(edit.text));
+        press(Qt.Key_Return); // ../ once more
+        until(() => edit.text.endsWith("[[../../]]"));
+        check("links: two folders up", edit.text.endsWith("[[../../]]"), JSON.stringify(edit.text));
         press(Qt.Key_Escape);
-        check("links: escape closes", !suggest.item.opened && edit.text.endsWith("[[../]]"), JSON.stringify(edit.text));
+        check("links: escape closes", !suggest.item.opened && edit.text.endsWith("[[../../]]"), JSON.stringify(edit.text));
         typeText("o");
         mouse.wait(60);
         check("links: and it stays closed", !suggest.item.opened);
