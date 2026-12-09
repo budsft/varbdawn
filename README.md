@@ -153,6 +153,6 @@ Bug reports and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md
 
 ## License
 
-[MIT](LICENSE). The callout icons are from [Lucide](https://lucide.dev) ([ISC and MIT](assets/icons/callouts/LICENSE)).
+[MIT](LICENSE). The callout and file icons are from [Lucide](https://lucide.dev) ([ISC and MIT](assets/icons/callouts/LICENSE)).
 
 varbdawn is an independent project, not affiliated with Obsidian or Logseq.

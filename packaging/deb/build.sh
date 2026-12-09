@@ -48,7 +48,7 @@ paragraphs() { sed 's/^$/./; s/^/ /'; }
   echo "License: MIT"
   sed -n '/^Permission is hereby granted/,$p' LICENSE | paragraphs
   echo
-  echo "Files: assets/icons/callouts/*"
+  echo "Files: assets/icons/callouts/* assets/icons/files/*"
   echo "Copyright: Lucide Icons and Contributors, Cole Bemis"
   echo "License: ISC-and-MIT"
   paragraphs <assets/icons/callouts/LICENSE

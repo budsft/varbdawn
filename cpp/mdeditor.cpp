@@ -78,17 +78,19 @@ constexpr int kCallout[kCalloutKinds] = {Blue,   Blue,   Cyan, Blue, Blue, Cyan,
                                          Orange, Orange, Red,  Red,  Red,  Purple, Grey};
 
 /// `image://callout/<name>/<rrggbb>`: an icon of assets/icons/callouts in that
-/// colour. Registered when the first callout is drawn.
+/// colour, and `image://files/…` one of assets/icons/files. Registered when the
+/// first one is needed.
 class CalloutIcons : public QQuickImageProvider
 {
 public:
-    CalloutIcons()
+    explicit CalloutIcons(const QString &folder = QStringLiteral("callouts"))
         : QQuickImageProvider(QQuickImageProvider::Image)
+        , m_folder(folder)
     {
     }
     QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
     {
-        QFile file(QStringLiteral(":/qt/qml/Varbdawn/assets/icons/callouts/%1.svg").arg(id.section(QLatin1Char('/'), 0, 0)));
+        QFile file(QStringLiteral(":/qt/qml/Varbdawn/assets/icons/%1/%2.svg").arg(m_folder, id.section(QLatin1Char('/'), 0, 0)));
         if (!file.open(QIODevice::ReadOnly))
             return {};
         QByteArray svg = file.readAll();
@@ -101,6 +103,9 @@ public:
             *size = image.size();
         return image;
     }
+
+private:
+    QString m_folder;
 };
 
 /// Per-block bookkeeping (QTextBlock::userState holds the layout key).
@@ -554,6 +559,14 @@ QString MdEditor::calloutIcon(int kind)
         engine->addImageProvider(QStringLiteral("callout"), new CalloutIcons);
     return QStringLiteral("image://callout/%1/%2")
         .arg(names[std::clamp(kind, 1, kCalloutKinds - 1)], calloutColor(kind).name().mid(1));
+}
+
+QString MdEditor::fileIcon(const QString &name, const QColor &color)
+{
+    QQmlEngine *engine = qmlEngine(this);
+    if (engine && !engine->imageProvider(QStringLiteral("files")))
+        engine->addImageProvider(QStringLiteral("files"), new CalloutIcons(QStringLiteral("files")));
+    return QStringLiteral("image://files/%1/%2").arg(name, color.name().mid(1));
 }
 
 qreal MdEditor::numberWidth(quint32 style, qreal px) const

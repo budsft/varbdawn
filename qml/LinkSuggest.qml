@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Varbdawn
 
 // Suggestions while a `[[link` is typed: the files of the note's folder, or of
@@ -116,21 +117,46 @@ Item {
                 id: row
                 required property var modelData
                 required property int index
+                readonly property bool up: modelData.name === ".."
+                readonly property bool picture: /\.(png|jpe?g|gif|svg|webp|bmp|avif)$/i.test(modelData.name)
                 width: list.width
                 height: 28
                 radius: 6
                 color: index === root.selected ? root.theme.chromeHover : "transparent"
-                Text {
+                Image {
+                    id: icon
                     anchors.left: parent.left
-                    anchors.right: parent.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    sourceSize: Qt.size(16 * Screen.devicePixelRatio, 16 * Screen.devicePixelRatio)
+                    source: root.md.fileIcon(row.up ? "folder-up" : row.modelData.folder ? "folder" : row.modelData.note ? "file-text" : row.picture ? "image" : "file",
+                                             row.modelData.folder ? root.theme.accent : root.theme.muted)
+                }
+                Text {
+                    anchors.left: icon.right
+                    anchors.right: chevron.visible ? chevron.left : parent.right
                     anchors.leftMargin: 8
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    text: row.modelData.label
+                    // `/` is what gets written; the icon says it already.
+                    text: row.modelData.folder ? row.modelData.label.replace(/\/$/, "") : row.modelData.label
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
-                    color: row.modelData.folder ? root.theme.muted : root.theme.text
+                    color: root.theme.text
                     font.pixelSize: 13
+                }
+                Image {
+                    id: chevron
+                    visible: row.modelData.folder
+                    anchors.right: parent.right
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 14
+                    height: 14
+                    sourceSize: Qt.size(14 * Screen.devicePixelRatio, 14 * Screen.devicePixelRatio)
+                    source: visible ? root.md.fileIcon("chevron-right", root.theme.faint) : ""
                 }
                 MouseArea {
                     anchors.fill: parent

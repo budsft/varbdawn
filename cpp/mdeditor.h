@@ -173,6 +173,8 @@ public:
     /// List `folder` (relative to the note's) in the background; answers with
     /// folderListed().
     Q_INVOKABLE void listFolder(const QString &folder);
+    /// Address of an icon of assets/icons/files in `color`.
+    Q_INVOKABLE QString fileIcon(const QString &name, const QColor &color);
     /// What of the folder listed last starts with or contains `typed`, at most
     /// 60: [{label, name, folder, note}], `../` first. Without `files`, only
     /// folders and notes.
