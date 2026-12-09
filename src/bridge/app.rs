@@ -35,6 +35,10 @@ pub mod qobject {
         #[qinvokable]
         fn log(self: &App, line: &QString);
 
+        /// For --selftest: create a folder and those above it.
+        #[qinvokable]
+        fn make_folder(self: &App, path: &QString) -> bool;
+
         /// Open `path` in a new window ("" = empty note).
         #[qinvokable]
         fn request_open(self: Pin<&mut App>, path: &QString);
@@ -99,6 +103,10 @@ impl qobject::App {
 
     fn log(&self, line: &QString) {
         println!("{line}");
+    }
+
+    fn make_folder(&self, path: &QString) -> bool {
+        std::fs::create_dir_all(path.to_string()).is_ok()
     }
 
     fn request_open(self: Pin<&mut Self>, path: &QString) {

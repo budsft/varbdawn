@@ -97,6 +97,12 @@ Window {
         return t.replace(/!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*+|==|~~|`/g, "");
     }
     function focusEditor() { edit.forceActiveFocus() }
+    function suggestLinks() {
+        if (suggestLoader.item)
+            suggestLoader.item.update();
+        else if (md.linkQuery().found)
+            lazy(suggestLoader, "LinkSuggest.qml", { md: md, win: win, theme: theme, editor: edit }).update();
+    }
     function toast(text) {
         lazy(toastLoader, "Toast.qml", { theme: theme }).show(text);
     }
@@ -365,7 +371,7 @@ Window {
             } else if (App.screenshot !== "") {
                 shotTimer.start();
             } else if (App.selftest) {
-                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader, callouts: calloutLoader });
+                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader, callouts: calloutLoader, suggest: suggestLoader });
             }
         }
     }
@@ -508,6 +514,10 @@ Window {
             Keys.onPressed: (e) => {
                 win.typing = true;
                 win.hideHover();
+                if (suggestLoader.item && suggestLoader.item.key(e.key)) {
+                    e.accepted = true;
+                    return;
+                }
                 // Ctrl+K in a link edits it.
                 if (e.key === Qt.Key_K && e.modifiers === Qt.ControlModifier && md.mode !== 2 && !md.readOnly && edit.selectedText === "") {
                     const at = [edit.cursorPosition, edit.cursorPosition - 1].map(p => p < 0 ? { editable: false } : md.linkInfo(p)).find(l => l.editable);
@@ -522,6 +532,11 @@ Window {
             }
 
             TextMetrics { id: spaceMetrics; font: edit.font; text: " " }
+
+            // `[[` suggestions: checked after each change of the cursor, loaded
+            // on the first `[[`.
+            onCursorPositionChanged: Qt.callLater(win.suggestLinks)
+            onActiveFocusChanged: if (!activeFocus && suggestLoader.item) suggestLoader.item.opened = false
 
             MdEditor {
                 id: md
@@ -810,6 +825,7 @@ Window {
     Loader { id: outlineLoader; anchors.fill: parent }
     Loader { id: toolsLoader; anchors.fill: parent }
     Loader { id: hoverLoader; anchors.fill: parent; z: 7 }
+    Loader { id: suggestLoader; anchors.fill: parent; z: 8 }
     Loader { id: linkLoader; anchors.fill: parent; z: 8 }
     Loader { id: contextLoader; anchors.fill: parent }
     Loader { id: toastLoader; anchors.fill: parent; z: 9 }

@@ -1,6 +1,9 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 /// Lucide icons (ISC licence), named after the callout type they stand for.
+/// For the `[[link` suggestions (Lucide too).
+const FILE_ICONS: [&str; 6] = ["folder", "folder-up", "file-text", "file", "image", "chevron-right"];
+
 const CALLOUT_ICONS: [&str; 13] =
     ["note", "abstract", "info", "todo", "tip", "success", "question", "warning", "failure", "danger", "bug", "example", "quote"];
 
@@ -24,6 +27,7 @@ fn main() {
         "qml/Embeds.qml",
         "qml/NoteEmbed.qml",
         "qml/Tables.qml",
+        "qml/LinkSuggest.qml",
         "qml/HoverCard.qml",
         "qml/LinkCard.qml",
         "qml/EditMenu.qml",
@@ -32,7 +36,8 @@ fn main() {
     ]))
     // Window icon for runs that are not installed (the theme icon wins when present).
     .qrc_resources(
-        ["varbdawn", "varbdawn-small"].map(String::from).into_iter().chain(CALLOUT_ICONS.map(|i| format!("callouts/{i}"))).map(|i| format!("assets/icons/{i}.svg")),
+        ["varbdawn", "varbdawn-small"].map(String::from).into_iter().chain(CALLOUT_ICONS.map(|i| format!("callouts/{i}")))
+            .chain(FILE_ICONS.map(|i| format!("files/{i}"))).map(|i| format!("assets/icons/{i}.svg")),
     )
     .qt_module("Gui")
     .qt_module("Quick")
