@@ -35,6 +35,7 @@ constexpr quint32 Bold = 1u << 0, Italic = 1u << 1, Strike = 1u << 2, Code = 1u 
                   CalloutTitle = 1u << 19, Numbered = 1u << 20, NumberDef = 1u << 31;
 constexpr int NumberShift = 21;
 constexpr quint32 NumberMax = 1023;
+constexpr int TokenShift = NumberShift; // in code blocks
 }
 namespace K {
 constexpr int Para = 0, Heading = 1, Fence = 2, Code = 3, Hr = 4, Table = 5, TableDelim = 6, FmFence = 7, Fm = 8,
@@ -502,6 +503,12 @@ void MdEditor::rebuildFormats()
     m_tagText = col(t, "tagText", m_accent);
     for (int i = 1; i <= 6; ++i)
         m_headingColor[i] = col(t, QByteArray("h").append(char('0' + i)).constData(), m_text);
+    // By token; see `token` in src/md/code.rs.
+    static constexpr const char *syntax[] = {"",         "codeComment",  "codeKeyword", "codeString",   "codeValue",      "codeFunction",
+                                             "codeType", "codeProperty", "codeTag",     "codeOperator", "codePunctuation"};
+    static_assert(std::size(syntax) == std::size(decltype(m_syntax){}));
+    for (size_t i = 1; i < std::size(syntax); ++i)
+        m_syntax[i] = col(t, syntax[i], m_text);
     m_bold = col(t, "bold", m_text);
     m_italic = col(t, "italic", m_text);
     m_code = col(t, "code", m_text);
@@ -586,6 +593,9 @@ QTextCharFormat MdEditor::charFormat(quint32 style, int kind, int level, bool hi
         px = m_fontPx * kSmaller;
         if (kind == K::Fm)
             f.setForeground(m_muted);
+        if (kind == K::Code && !(style & St::Numbered))
+            if (const quint32 token = (style >> St::TokenShift) & St::NumberMax; token > 0 && token < std::size(m_syntax))
+                f.setForeground(m_syntax[token]);
         break;
     case K::Math:
     case K::MathFence:

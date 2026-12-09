@@ -45,7 +45,7 @@ Item {
     Rectangle {
         id: card
         anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 560)
+        width: Math.min(parent.width - 32, 580)
         height: Math.min(parent.height - 32, 640)
         radius: 12
         Kirigami.Theme.colorSet: Kirigami.Theme.Window
@@ -137,7 +137,7 @@ Item {
                 QQC2.ScrollView {
                     contentWidth: availableWidth
                     ColumnLayout {
-                        width: card.width - 48
+                        width: card.width - 68 // beside the scroll bar
                         spacing: 10
                         Flow {
                             Layout.fillWidth: true

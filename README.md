@@ -33,7 +33,7 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 
 **Zoom.** **Ctrl+wheel**, Ctrl+= and Ctrl+- scale the text, its spacing and the line width together, so lines keep their breaks until the column fills the window. Ctrl+0 goes back to 100 %. Each window has its own zoom; new ones start with the last used. The font size in the settings stays the 100 % size.
 
-**Colours.** Settings → Colours has seven colour themes (Obsidian, Obsidian Vivid, Varbdawn, Catppuccin, Rosé Pine, Nord, Gruvbox), each for light and dark. Any element (each heading level, bold, italic, code, quotes, links, tags, …) can be recoloured on top of a theme; the changes are kept per theme and separately for light and dark.
+**Colours.** Settings → Colours has seven colour themes (Obsidian, Obsidian Vivid, Varbdawn, Catppuccin, Rosé Pine, Nord, Gruvbox), each for light and dark. Any element (each heading level, bold, italic, code and its keywords and strings, quotes, links, tags, …) can be recoloured on top of a theme; the changes are kept per theme and separately for light and dark.
 
 **Rendered syntax:**
 - Headings, bold, italic, strikethrough, `==highlight==` and inline code.
@@ -42,6 +42,8 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 - Blockquotes, callouts (`> [!note]`, `> [!tip]`, `> [!warning]`, …), fenced code, rules, tables, footnotes, `%%comments%%` and YAML front matter.
 
 **Right-click.** Cut, copy and paste, formatting, paragraph styles, links and Insert (footnote, callout, table, code, …), for the selection or the word under the pointer (Shift+F10 opens the menu at the cursor). Dismissing the menu leaves the text and cursor alone.
+
+**Code.** Fenced blocks with a language (```` ```rust ````, ```` ```js ````, …) are highlighted: about 60 languages, from Rust, Python, JavaScript, C and Java to shell, HTML, CSS, SQL, JSON, YAML and diffs. The colours belong to the colour theme and can be changed like all others.
 
 **Callouts.** 27 types (note, tip, warning, …), with icons and colours; without a title of its own a callout shows its type. Right-click a rendered callout → Callout type to change or remove it. "All types…" lists every name, one row per look, and takes names of your own.
 
@@ -146,7 +148,6 @@ Settings live in `~/.config/varbdawn/config.toml`.
 
 - Pictures from the web, and embedded PDF, audio and video.
 - Typing into a wrapped table cell in place, and sideways scrolling for tables with very many columns.
-- Code syntax highlighting.
 - Spell check.
 - Math and Mermaid rendering.
 - Incremental parsing: every change re-parses the whole note, which only matters for very long ones.

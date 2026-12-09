@@ -150,6 +150,7 @@ Item {
         contextMenu();
         insertMenu();
         calloutTypes();
+        codeColors();
         tables();
         embeds();
 
@@ -479,6 +480,38 @@ Item {
         check("long note: undone", md.documentText() === "", md.documentText().length);
     }
 
+    /// Whether the text in [start, end) has ink of about this colour.
+    function inked(start, end, want) {
+        const a = edit.positionToRectangle(start), b = edit.positionToRectangle(end), img = mouse.grabImage(edit);
+        want = Qt.color(String(want));
+        for (let x = Math.ceil(a.x); x < b.x; x++)
+            for (let y = Math.ceil(a.y); y < a.y + a.height; y++) {
+                const c = Qt.color(String(img.pixel(x, y)));
+                if (Math.abs(c.r - want.r) + Math.abs(c.g - want.g) + Math.abs(c.b - want.b) < 0.12)
+                    return true;
+            }
+        return false;
+    }
+    function codeColors() {
+        const text = "top\n\n```js\nreturn mmm 4848 \"www\"\nreturn mmm\n```\n\nend", at = s => text.indexOf(s);
+        reset(text, 0);
+        edit.cursorVisible = false;
+        check("code: keyword", inked(at("return"), at("return") + 6, theme.elementColor("codeKeyword")));
+        check("code: number", inked(at("4848"), at("4848") + 4, theme.elementColor("codeValue")));
+        check("code: string", inked(at("\"www"), at("\"www") + 5, theme.elementColor("codeString")));
+        check("code: plain name", inked(at("mmm"), at("mmm") + 3, theme.text) && !inked(at("mmm"), at("mmm") + 3, theme.elementColor("codeKeyword")));
+        // Opening a comment recolours what is below it.
+        const second = text.lastIndexOf("return") + 2;
+        edit.insert(at("return"), "/*");
+        mouse.wait(60);
+        edit.cursorVisible = false;
+        check("code: comment over several lines", inked(second, second + 6, theme.elementColor("codeComment")) && !inked(second, second + 6, theme.elementColor("codeKeyword")));
+        md.undo();
+        mouse.wait(60);
+        edit.cursorVisible = false;
+        check("code: and back", inked(second - 2, second + 4, theme.elementColor("codeKeyword")));
+        synced("code");
+    }
     function press(k, mods) {
         mouse.keyClick(k, mods || Qt.NoModifier);
         mouse.wait(30);
