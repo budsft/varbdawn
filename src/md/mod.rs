@@ -10,6 +10,7 @@
 //! it doesn't cover: `==highlight==`, `%%comments%%`, `#tags`, bare URLs and
 //! callout headers.
 
+pub mod embed;
 pub mod obsidian;
 #[cfg(test)]
 mod tests;
@@ -106,6 +107,10 @@ pub mod flag {
     pub const COMMENT: u16 = 1 << 4;
     /// Table header row.
     pub const TABLE_HEAD: u16 = 1 << 5;
+    /// Line has embeds (see [`Analysis::embeds`]).
+    pub const EMBED: u16 = 1 << 6;
+    /// Nothing but embeds would show on the line (behind a list marker).
+    pub const EMBED_ONLY: u16 = 1 << 7;
 }
 
 // `Seg` / `LineInfo` are cxx shared structs so C++ can read them in place.
@@ -113,7 +118,9 @@ pub mod flag {
 // lie outside the line (negative for an element that began earlier).
 // LineInfo: `start` is absolute; `marker_start` / `text_start` are offsets in
 // the line; `hash` covers everything that affects formatting.
-pub use crate::bridge::ffi::{LineInfo, Seg};
+// Embed: `![[file]]` or `![alt](file)`; `start` / `end` are offsets in the
+// line, `width` / `height` the size asked for (`|300x200`), 0 = none.
+pub use crate::bridge::ffi::{Embed, LineInfo, Seg};
 
 /// A heading for the outline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +157,8 @@ pub struct Analysis {
     pub headings: Vec<Heading>,
     pub links: Vec<LinkRef>,
     pub footnotes: Vec<Footnote>,
+    /// Files to show in the text, in its order.
+    pub embeds: Vec<Embed>,
     pub words: u32,
     pub chars: u32,
 }
@@ -630,6 +639,8 @@ pub fn analyze(text: &str) -> Analysis {
     let mut next = 0usize;
     let mut active: Vec<usize> = Vec::new();
     let mut bounds: Vec<usize> = Vec::new();
+    links.sort_by_key(|l| l.0.start);
+    let mut embeds = links.iter().filter(|l| l.3 && embed::is_file(&l.1)).peekable();
     for l in 0..nlines {
         let (lb, le) = (line_bytes[l], line_end(l));
         active.retain(|&i| spans[i].end > lb);
@@ -690,6 +701,34 @@ pub fn analyze(text: &str) -> Analysis {
         let seg_count = out.segs.len() as u32 - seg_start;
         let lend16 = map.u16(text, le);
         let to16 = |b: usize| -> u16 { (map.u16(text, (lb + b).min(le)) - lstart16).min(u16::MAX as u32) as u16 };
+        let mut flags = st.flags;
+        let first_embed = out.embeds.len();
+        while let Some((r, target, wiki, _)) = embeds.next_if(|e| e.0.start < le) {
+            // Table cells have no room for them.
+            if r.end > le || matches!(st.kind, kind::TABLE | kind::TABLE_DELIM) || flags & flag::COMMENT != 0 {
+                continue;
+            }
+            let (width, height) = embed::size(&text[r.clone()]);
+            let (start, end) = (map.u16(text, r.start) - lstart16, map.u16(text, r.end) - lstart16);
+            out.embeds.push(Embed { line: l as u32, start, end, width, height, wiki: *wiki, target: target.clone() });
+        }
+        if out.embeds.len() > first_embed {
+            flags |= flag::EMBED;
+            let from = if matches!(st.list, list::NONE | list::CONT) { 0 } else { st.text_start };
+            let hidden = |at: u32| {
+                out.embeds[first_embed..].iter().any(|e| at >= e.start && at < e.end)
+                    || out.segs[seg_start as usize..].iter().any(|s| s.style & style::COLLAPSE != 0 && at >= s.start && at < s.start + s.len)
+            };
+            let mut at = map.u16(text, (lb + from).min(le)) - lstart16;
+            let only = text[(lb + from).min(le)..le].chars().all(|c| {
+                let here = at;
+                at += c.len_utf16() as u32;
+                c.is_whitespace() || hidden(here)
+            });
+            if only && st.kind != kind::FOOTDEF && flags & flag::CALLOUT_HEAD == 0 {
+                flags |= flag::EMBED_ONLY;
+            }
+        }
         let mut info = LineInfo {
             start: lstart16,
             len: lend16 - lstart16,
@@ -698,7 +737,7 @@ pub fn analyze(text: &str) -> Analysis {
             quote: st.quote,
             list: st.list,
             list_depth: st.list_depth,
-            flags: st.flags,
+            flags,
             marker_start: to16(st.marker_start),
             text_start: to16(st.text_start),
             seg_start,

@@ -21,6 +21,8 @@ fn main() {
         "qml/MarkupList.qml",
         "qml/Toast.qml",
         "qml/PanelButton.qml",
+        "qml/Embeds.qml",
+        "qml/NoteEmbed.qml",
         "qml/HoverCard.qml",
         "qml/LinkCard.qml",
         "qml/EditMenu.qml",

@@ -49,7 +49,14 @@ One click shows an element's markup and clicking elsewhere hides it again. Code 
 
 **Links.** Click a link to open it (Ctrl+click in Source mode). To change one, rest the pointer on it and choose Edit, right-click it, or press Ctrl+K inside it: a small editor shows its text and address. Ctrl+click shows its source instead. "Add external link" in the right-click menu links the selected words and fills in a web address from the clipboard; `example.com` becomes `https://example.com`.
 
-Wikilinks are looked up in this order:
+**Pictures and embedded notes.** `![[photo.jpg]]` and `![alt](photo.jpg)` show the picture, `![[note]]`, `![[note#heading]]` and `![[note#^block]]` the note or that part of it.
+- `![[photo.jpg|300]]` or `|300x200` sets the size; wider pictures shrink to the text width.
+- They go on a line of their own: a picture in the middle of a sentence shows below that line.
+- Click one to see its source, Ctrl+click to open the file (in Reading view a click opens it).
+- Only files on your computer are shown. Pictures on the web stay links, so opening a note never contacts a server.
+- Notes inside an embedded note stay links, and so do embedded PDF, audio and video files and pictures in tables.
+
+Wikilinks and embeds are looked up in this order:
 1. the same folder,
 2. the vault root (the nearest folder above the note that contains `.obsidian/`),
 3. the vault's attachment folder,
@@ -130,7 +137,7 @@ Settings live in `~/.config/varbdawn/config.toml`.
 
 ## Not yet
 
-- Rendered images and embeds.
+- Pictures from the web, and embedded PDF, audio and video.
 - Rendered table grid (tables show as aligned source).
 - Code syntax highlighting.
 - Spell check.

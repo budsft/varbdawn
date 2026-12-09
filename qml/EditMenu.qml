@@ -34,7 +34,7 @@ Item {
         const p = edit.mapFromItem(null, sx, sy);
         before = edit.cursorPosition;
         hit = win.hitAt(p.x, p.y);
-        clicked = edit.positionAt(p.x, p.y);
+        clicked = hit && hit.embedded ? hit.end : edit.positionAt(p.x, p.y);
         used = false;
         autoWord = false;
         edit.forceActiveFocus();
@@ -58,7 +58,7 @@ Item {
                 edit.cursorPosition = clicked;
                 const around = edit.getText(Math.max(0, clicked - 1), clicked + 1);
                 // A letter or digit of any script (no \p{L} in QML's regular expressions).
-                if (!onFootnote && /[^\s\u2028\u2029!-\/:-@\[-`{-~]/.test(around)) {
+                if (!onFootnote && !(hit && hit.embedded) && /[^\s\u2028\u2029!-\/:-@\[-`{-~]/.test(around)) {
                     edit.selectWord();
                     autoWord = edit.selectedText !== "";
                 }

@@ -13,7 +13,9 @@ url="https://github.com/budsft/varbdawn"
 license=('MIT' 'ISC')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' 'qqc2-desktop-style' 'hicolor-icon-theme')
 makedepends=('git' 'cargo' 'librsvg')
-optdepends=('breeze-icons: icons in the menus')
+optdepends=('breeze-icons: icons in the menus'
+            'qt6-imageformats: WebP and TIFF pictures'
+            'kimageformats: AVIF, HEIC and other pictures')
 provides=('varbdawn')
 conflicts=('varbdawn')
 # makepkg's LTO turns the cxx C++ objects into GCC IR the rustc link can't use.

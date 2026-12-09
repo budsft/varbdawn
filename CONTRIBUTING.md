@@ -23,7 +23,7 @@ cargo build --release
 XDG_CONFIG_HOME=$(mktemp -d) QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 ./target/release/varbdawn --selftest
 ```
 
-It covers edits, clicks, zoom and the panes, and needs QtTest (part of `qt6-declarative`). The temporary config folder matters: the test resets the colour settings.
+It covers edits, clicks, zoom, the panes and embeds (it writes a few `varbdawn-selftest*` files to `$XDG_RUNTIME_DIR`), and needs QtTest (part of `qt6-declarative`). The temporary config folder matters: the test resets the colour settings.
 
 Also useful:
 
@@ -42,7 +42,7 @@ src/text.rs    text mirror and undo/redo (QTextDocument's own undo is off)
 src/link.rs    taking links apart and rebuilding them (link editor)
 src/edit.rs    smart editing (lists, indent, pairs, wraps, links, tasks)
 src/doc.rs     byte-exact load/save, atomic writes
-src/vault.rs   .obsidian vault detection and link resolution
+src/vault.rs   .obsidian vault detection, link and embed resolution
 src/ipc.rs     single instance
 src/engine.rs  per-window state behind the C++ binding
 src/bridge/    cxx-qt bridges (App, Settings, Engine FFI)

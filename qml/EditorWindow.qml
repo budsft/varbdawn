@@ -162,8 +162,15 @@ Window {
     readonly property bool linkCardOpen: linkLoader.item !== null && linkLoader.item.opened
 
     /// The footnote or link drawn at a point of the text: linkInfo() or
-    /// footnoteAt() with `kind`, or null.
+    /// footnoteAt() with `kind`, or null. `embedded`: at the file it shows.
     function hitAt(x, y) {
+        const e = md.embeds.find(e => e.kind && x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h);
+        if (e) {
+            const h = md.linkInfo(e.start);
+            h.kind = "link";
+            h.embedded = true;
+            return h;
+        }
         const pos = edit.positionAt(x, y);
         for (const p of [pos, pos - 1]) {
             if (p < 0)
@@ -264,14 +271,19 @@ Window {
             return;
         const p = edit.mapFromItem(null, px, py);
         const hit = hitAt(p.x, p.y);
-        const useful = hit && (hit.kind === "footnote" ? !hit.def : md.mode !== 1 && hit.target !== "" && !isRevealed(hit, edit.cursorPosition));
+        const useful = hit && !hit.embedded && (hit.kind === "footnote" ? !hit.def : md.mode !== 1 && hit.target !== "" && !isRevealed(hit, edit.cursorPosition));
         if (useful)
             lazy(hoverLoader, "HoverCard.qml", { md: md, win: win, theme: theme, edit: edit }).show(hit);
         else if (hoverLoader.item)
             hoverLoader.item.hide();
     }
 
-    onActiveChanged: if (!active && Settings.autosave) md.flush()
+    onActiveChanged: {
+        if (active)
+            md.refreshEmbeds();
+        else if (Settings.autosave)
+            md.flush();
+    }
     onClosing: (close) => {
         if (win.forceClose)
             return;
@@ -432,7 +444,7 @@ Window {
         }
 
         function ensureVisible(r) {
-            if (pinned || height <= 0) // not laid out yet
+            if (pinned || md.makingRoom || height <= 0) // not laid out yet
                 return;
             const top = edit.y + r.y, bottom = top + r.height;
             if (top < contentY + 8)
@@ -496,6 +508,7 @@ Window {
                     else
                         edit.select(anchor, cursor);
                 }
+                onContentShifted: (dy) => flick.contentY = Math.max(0, flick.contentY + dy)
                 onExternalChange: (conflict) => win.dialogs().externalChange(conflict)
             }
 
@@ -513,6 +526,14 @@ Window {
                 theme: theme
                 textWidth: edit.width
                 fontFamily: edit.font.family
+            }
+
+            // Pictures and embedded notes; nothing of it loads before there is one.
+            Loader {
+                id: embedLoader
+                readonly property bool needed: md.embeds.length > 0
+                anchors.fill: parent
+                onNeededChanged: if (needed && !item) setSource("Embeds.qml", { md: md, theme: theme, win: win, editor: edit })
             }
 
             // Passive; sees the press before the TextEdit moves the cursor.
