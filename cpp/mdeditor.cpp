@@ -4,7 +4,10 @@
 
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
+#include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
+#include <QtCore/QThreadPool>
+#include <QtCore/QUrl>
 #include <QtGui/QAbstractTextDocumentLayout>
 #include <QtGui/QClipboard>
 #include <QtGui/QFontMetricsF>
@@ -41,7 +44,7 @@ constexpr int None = 0, Bullet = 1, Ordered = 2, Task = 3, TaskDone = 4, Cont = 
 }
 namespace F {
 constexpr quint16 CalloutHead = 1 << 0, Callout = 1 << 1, BlockFirst = 1 << 2, BlockLast = 1 << 3, Comment = 1 << 4,
-                  TableHead = 1 << 5;
+                  TableHead = 1 << 5, Embed = 1 << 6, EmbedOnly = 1 << 7;
 }
 
 // Obsidian 1.x default theme (app.css): heading sizes, weights, line heights.
@@ -55,6 +58,7 @@ constexpr qreal kCodePadX = 16;     // code block padding (--size-4-4)
 constexpr qreal kCodePadY = 8;      // (--size-4-2)
 constexpr qreal kCalloutPadL = 24;  // callout padding (--size-4-6 / --size-4-3)
 constexpr qreal kCalloutPad = 12;
+constexpr qreal kEmbedGap = 8;      // around and between embedded files
 
 // Callout colours (Obsidian --callout-*) for light and dark themes.
 // Index = callout type, see CALLOUT_TYPES in src/md/obsidian.rs.
@@ -110,6 +114,17 @@ rust::Slice<const uint16_t> toSlice(const QString &s)
     return {reinterpret_cast<const uint16_t *>(s.utf16()), size_t(s.size())};
 }
 
+QString fromRust(const rust::String &s)
+{
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+/// Names what an embed refers to, however often it occurs.
+QString embedId(bool wiki, const rust::String &target)
+{
+    return (wiki ? QLatin1Char('w') : QLatin1Char('m')) + fromRust(target);
+}
+
 QColor col(const QVariantMap &m, const char *key, const QColor &def)
 {
     const QVariant v = m.value(QLatin1String(key));
@@ -146,6 +161,11 @@ MdEditor::MdEditor(QObject *parent)
     m_watchDebounce.setInterval(150);
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_watchDebounce.start(); });
     connect(&m_watchDebounce, &QTimer::timeout, this, &MdEditor::onFileChanged);
+    m_findTimer.setSingleShot(true);
+    connect(&m_findTimer, &QTimer::timeout, this, [this] { findEmbeds(false); });
+    m_embedTimer.setSingleShot(true);
+    m_embedTimer.setInterval(0);
+    connect(&m_embedTimer, &QTimer::timeout, this, &MdEditor::layoutEmbeds);
     rebuildFormats();
 }
 
@@ -288,6 +308,8 @@ void MdEditor::setTextWidth(qreal w)
         return;
     m_textWidth = w;
     emit viewportChanged();
+    if (!m_engine->embeds().empty())
+        scheduleBlockFormats();
     scheduleDecorations();
 }
 
@@ -427,6 +449,13 @@ void MdEditor::analyzeAndFormat()
     applyLayoutFormats(false);
     scheduleBlockFormats();
     scheduleDecorations();
+    for (const Embed &e : m_engine->embeds()) {
+        if (!m_embedFiles.contains(embedId(e.wiki, e.target))) {
+            // Not for every letter of a name that is being typed.
+            m_findTimer.start(m_embedFiles.isEmpty() ? 0 : 300);
+            break;
+        }
+    }
     emit statsChanged();
     const bool d = dirty();
     if (d != m_lastDirty) {
@@ -675,6 +704,7 @@ void MdEditor::formatBlock(QTextBlock &block, int line)
                       || (li.flags & F::Comment);
     // The line's own format goes between the segments, not under them: the
     // text node engine drops the rest of a range that another one overlaps.
+    const auto [embed0, embed1] = embedsOf(line);
     int at = 0;
     auto fillTo = [&](int end) {
         if (base && end > at)
@@ -684,7 +714,9 @@ void MdEditor::formatBlock(QTextBlock &block, int line)
         const Seg &s = segs[i];
         const bool revealed = revealLine && segRevealed(li, s);
         const bool always = (s.style & St::Collapse) && (s.style & St::Ghost);
-        const bool hidden = (s.style & St::Collapse) && ((m_mode == 0 && (!revealed || always)) || m_mode == 2);
+        bool hidden = (s.style & St::Collapse) && ((m_mode == 0 && (!revealed || always)) || m_mode == 2);
+        for (const Embed *e = embed0; e != embed1 && !hidden; ++e)
+            hidden = s.start >= e->start && s.start < e->end && embedReplaced(line, *e);
         const bool ghost = (s.style & St::Ghost) && m_mode != 1;
         fillTo(int(s.start));
         ranges.append({int(s.start), int(s.len), charFormat(s.style, li.kind, li.level, hidden, ghost, li.flags, quote)});
@@ -714,7 +746,7 @@ bool MdEditor::applyLayoutFormats(bool force)
     for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
         // Equal keys mean equal formats, so a line can't keep showing markup
         // that the cursor has left.
-        const int key = int(lines[size_t(i)].hash ^ revealKey(i));
+        const int key = int(lines[size_t(i)].hash ^ revealKey(i) ^ embedKey(i));
         if (!force && b.userState() == key)
             continue;
         any = true;
@@ -778,8 +810,11 @@ void MdEditor::updateReveal()
         m_revealLine = m_revealLine2 = -1;
     else
         m_quietPos = -1;
-    if (applyLayoutFormats(false))
+    if (applyLayoutFormats(false)) {
+        if (!m_engine->embeds().empty())
+            scheduleBlockFormats(); // a line with nothing but a picture has no height
         scheduleDecorations();
+    }
 }
 
 // ---------------------------------------------------------------- block formats
@@ -804,6 +839,19 @@ void MdEditor::applyBlockFormats()
     QTextCursor cur(m_doc);
     cur.beginEditBlock(); // one layout pass for all of them
     bool any = false;
+    auto topMargin = [&](int n) -> qreal {
+        if (n <= 0 && lines[0].kind == K::Heading)
+            return 0;
+        const LineInfo &li = lines[size_t(n)];
+        qreal top = 0;
+        if (li.kind == K::Heading)
+            top = m_fontPx * (li.level <= 2 ? 1.0 : 0.75);
+        else if ((li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm || li.kind == K::FmFence) && (li.flags & F::BlockFirst))
+            top = kCodePadY * m_scale;
+        if (li.quote > 0 && (li.flags & F::CalloutHead))
+            top += kCalloutPad * m_scale;
+        return top;
+    };
     for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next(), ++i) {
         const LineInfo &li = lines[size_t(i)];
         // Reading view drops the fence lines. Live Preview only blanks their
@@ -811,22 +859,20 @@ void MdEditor::applyBlockFormats()
         const bool fenceHidden = li.kind == K::Fence && m_mode == 2;
         const int key = (int(li.hash * 2654435761u) ^ (m_mode << 1) ^ int(m_fontPx * 64) ^ (fenceHidden << 9)) | 1;
         auto *bd = static_cast<BlockData *>(b.userData());
-        if (bd && bd->blockKey == key)
+        // The room for embeds depends on more than the line.
+        if (bd && bd->blockKey == key && !(li.flags & F::Embed))
             continue;
 
         QTextBlockFormat f;
         qreal lh = kLineHeight * m_fontPx;
-        qreal top = 0, bottom = 0, left = 0, right = 0, indent = 0;
+        const qreal top = topMargin(i);
+        qreal bottom = 0, left = 0, right = 0, indent = 0;
         if (li.kind == K::Heading) {
             const int lv = std::clamp<int>(li.level, 1, 6);
             lh = kHLine[lv] * m_fontPx * kHSize[lv];
-            if (i > 0)
-                top = m_fontPx * (lv <= 2 ? 1.0 : 0.75);
         } else if (li.kind == K::Code || li.kind == K::Fence || li.kind == K::Fm || li.kind == K::FmFence) {
             lh = kLineHeight * m_fontPx * kSmaller;
             left = right = kCodePadX * m_scale;
-            if (li.flags & F::BlockFirst)
-                top = kCodePadY * m_scale;
             if (li.flags & F::BlockLast)
                 bottom = kCodePadY * m_scale;
         }
@@ -834,11 +880,8 @@ void MdEditor::applyBlockFormats()
             if (li.flags & F::Callout) {
                 left += (kCalloutPadL + (li.quote - 1) * kQuoteIndent) * m_scale;
                 right += kCalloutPad * m_scale;
-                if (li.flags & F::CalloutHead) {
-                    top += kCalloutPad * m_scale;
-                    if (m_mode != 1)
-                        left += iconSlot();
-                }
+                if ((li.flags & F::CalloutHead) && m_mode != 1)
+                    left += iconSlot();
                 const bool last = size_t(i + 1) >= lines.size() || !(lines[size_t(i + 1)].flags & F::Callout)
                                   || (lines[size_t(i + 1)].flags & F::CalloutHead);
                 if (last)
@@ -872,7 +915,16 @@ void MdEditor::applyBlockFormats()
             left += w;
             indent = -w;
         }
-        if (fenceHidden)
+        // Embedded files go into the space below the line; alone in a list item,
+        // beside its marker.
+        const bool bare = onlyFiles(i);
+        if (const qreal files = placeEmbeds(i, m_textWidth - left - right - embedIndent(b), nullptr); files > 0) {
+            const qreal gap = kEmbedGap * m_scale;
+            // Of two margins that meet, only the larger one counts.
+            const qreal next = size_t(i + 1) < lines.size() ? topMargin(i + 1) : 0;
+            bottom += (bare && li.list != L::None ? std::max<qreal>(0, files - lh) : files + gap / 2) + std::max(gap, next);
+        }
+        if (fenceHidden || (bare && li.list == L::None))
             f.setLineHeight(1, QTextBlockFormat::FixedHeight);
         else
             f.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
@@ -913,6 +965,7 @@ void MdEditor::scheduleDecorations()
 void MdEditor::decorate()
 {
     QVariantList bullets, tasks, blocks, bars, rules, heads, notes;
+    QList<QVariantMap> files;
     if (m_doc && m_engine->lines().size() == size_t(m_doc->blockCount())) {
         const auto lines = m_engine->lines();
         const auto segs = m_engine->segs();
@@ -930,6 +983,9 @@ void MdEditor::decorate()
                 break;
             b = b.previous();
         }
+        // Above a picture or note that reaches into the viewport.
+        if (b.previous().isValid() && (lines[size_t(b.blockNumber() - 1)].flags & F::Embed))
+            b = b.previous();
         const QFontMetricsF fm(m_font);
         const qreal xh = fm.xHeight();
         const qreal width = m_textWidth;
@@ -982,6 +1038,9 @@ void MdEditor::decorate()
                 const QTextLine last = tl->lineAt(tl->lineCount() - 1);
                 textBottom = br.top() + last.y() + last.height();
             }
+            const bool bare = onlyFiles(ln);
+            if (bare && li.list == L::None)
+                textBottom = br.top() + 1;
             const qreal boxBottom = textBottom + bf.bottomMargin();
 
             // Background groups.
@@ -1030,6 +1089,32 @@ void MdEditor::decorate()
             const QTextLine first = tl->lineAt(0);
             const qreal lineTop = br.top() + first.y();
             const qreal mid = lineTop + first.ascent() - xh / 2;
+
+            QList<Placed> placed;
+            const qreal filesLeft = bf.leftMargin() + embedIndent(b);
+            if (placeEmbeds(ln, m_textWidth - filesLeft - bf.rightMargin(), &placed) > 0) {
+                const qreal y = bare && li.list != L::None ? br.top() : textBottom + kEmbedGap * m_scale / 2;
+                for (const Placed &p : std::as_const(placed)) {
+                    const QString target = fromRust(p.embed->target);
+                    const QString section = target.contains(QLatin1Char('#')) ? target.section(QLatin1Char('#'), 1) : QString();
+                    const QString id = embedId(p.embed->wiki, p.embed->target);
+                    files.append({
+                        {QStringLiteral("kind"), p.file->kind},
+                        {QStringLiteral("x"), filesLeft + p.rect.x()},
+                        {QStringLiteral("y"), y + p.rect.y()},
+                        {QStringLiteral("w"), p.rect.width()},
+                        {QStringLiteral("h"), p.rect.height()},
+                        {QStringLiteral("id"), id},
+                        {QStringLiteral("source"), p.file->source},
+                        {QStringLiteral("turned"), p.file->turned},
+                        {QStringLiteral("path"), p.file->path},
+                        {QStringLiteral("section"), p.embed->wiki ? section : QUrl::fromPercentEncoding(section.toUtf8())},
+                        {QStringLiteral("name"), p.file->kind == 2 ? QFileInfo(p.file->path).completeBaseName() : QFileInfo(p.file->path).fileName()},
+                        {QStringLiteral("start"), b.position() + int(p.embed->start)},
+                        {QStringLiteral("end"), b.position() + int(p.embed->end)},
+                    });
+                }
+            }
 
             if (li.list == L::Bullet) {
                 const qreal x0 = first.cursorToX(li.marker_start);
@@ -1103,6 +1188,268 @@ void MdEditor::decorate()
     m_heads = heads;
     m_notes = notes;
     emit decorationsChanged();
+    setEmbeds(files);
+}
+
+// ---------------------------------------------------------------- embeds
+
+std::pair<const Embed *, const Embed *> MdEditor::embedsOf(int line) const
+{
+    const auto lines = m_engine->lines();
+    if (line < 0 || size_t(line) >= lines.size() || !(lines[size_t(line)].flags & F::Embed))
+        return {nullptr, nullptr};
+    const auto all = m_engine->embeds();
+    const Embed *end = all.data() + all.size();
+    const Embed *first = std::lower_bound(all.data(), end, uint32_t(line), [](const Embed &e, uint32_t l) { return e.line < l; });
+    const Embed *last = first;
+    while (last != end && last->line == uint32_t(line))
+        ++last;
+    return {first, last};
+}
+
+const MdEditor::EmbedFile *MdEditor::shownFile(const Embed &e) const
+{
+    if (m_mode == 1)
+        return nullptr;
+    const auto it = m_embedFiles.constFind(embedId(e.wiki, e.target));
+    return it == m_embedFiles.constEnd() || it->kind == 0 || (it->kind == 2 && m_nested) ? nullptr : &*it;
+}
+
+bool MdEditor::embedReplaced(int line, const Embed &e) const
+{
+    if (!shownFile(e))
+        return false;
+    if (m_mode == 2 || line < m_revealLine || line > m_revealLine2)
+        return true;
+    // A line of nothing but files shows all of its source or none.
+    const auto lines = m_engine->lines();
+    const LineInfo &li = lines[size_t(line)];
+    const bool whole = li.flags & F::EmbedOnly;
+    const int start = int(li.start + (whole ? 0 : e.start)), end = int(li.start + (whole ? li.len : e.end));
+    return !((m_revealCursor >= start && m_revealCursor <= end) || (m_revealA < end && m_revealB > start));
+}
+
+quint32 MdEditor::embedKey(int line) const
+{
+    quint32 key = 0, i = 0;
+    const auto [first, last] = embedsOf(line);
+    for (const Embed *e = first; e != last; ++e) {
+        ++i;
+        if (embedReplaced(line, *e))
+            key = (key ^ i) * 2654435761u + 1;
+    }
+    return key;
+}
+
+bool MdEditor::onlyFiles(int line) const
+{
+    const auto [first, last] = embedsOf(line);
+    return first != last && (m_engine->lines()[size_t(line)].flags & F::EmbedOnly)
+           && std::all_of(first, last, [&](const Embed &e) { return embedReplaced(line, e); });
+}
+
+qreal MdEditor::embedIndent(const QTextBlock &block) const
+{
+    const auto lines = m_engine->lines();
+    const LineInfo &li = lines[size_t(block.blockNumber())];
+    if (li.list != L::Cont || !(li.flags & F::Embed))
+        return 0;
+    const qreal space = QFontMetricsF(m_font).horizontalAdvance(QLatin1Char(' '));
+    qreal w = 0;
+    for (const QChar c : block.text()) {
+        if (c == QLatin1Char('\t'))
+            w = (std::floor(w / (4 * space)) + 1) * 4 * space;
+        else if (c == QLatin1Char(' '))
+            w += space;
+        else
+            break;
+    }
+    return w;
+}
+
+qreal MdEditor::placeEmbeds(int line, qreal width, QList<Placed> *out) const
+{
+    const qreal gap = kEmbedGap * m_scale;
+    width = std::max<qreal>(40, width);
+    qreal x = 0, y = 0, row = 0;
+    const auto [first, last] = embedsOf(line);
+    for (const Embed *e = first; e != last; ++e) {
+        const EmbedFile *f = shownFile(*e);
+        if (!f)
+            continue;
+        qreal w = width, h = 0;
+        if (f->kind == 2) {
+            h = m_noteHeights.value(embedId(e->wiki, e->target), 3 * kLineHeight * m_fontPx);
+        } else {
+            w = (e->width ? e->width : f->size.width()) * m_scale;
+            h = e->height ? e->height * m_scale : w * f->size.height() / f->size.width();
+            if (w > width) {
+                h *= width / w;
+                w = width;
+            }
+            w = std::max<qreal>(1, std::round(w));
+            h = std::max<qreal>(1, std::round(h));
+        }
+        if (x > 0 && x + w > width) {
+            x = 0;
+            y += row + gap;
+            row = 0;
+        }
+        if (out)
+            out->append({e, f, QRectF(x, y, w, h)});
+        x += w + gap;
+        row = std::max(row, h);
+    }
+    return y + row;
+}
+
+void MdEditor::findEmbeds(bool again)
+{
+    rust::Vec<EmbedTarget> targets;
+    QStringList ids;
+    for (const Embed &e : m_engine->embeds()) {
+        const QString id = embedId(e.wiki, e.target);
+        if (ids.contains(id) || (!again && m_embedFiles.contains(id)))
+            continue;
+        ids.append(id);
+        targets.push_back(EmbedTarget{e.wiki, e.target});
+        if (!m_embedFiles.contains(id))
+            m_embedFiles.insert(id, {}); // being looked for
+    }
+    if (ids.isEmpty())
+        return;
+    // Files may be anywhere in a large vault or on a slow disk.
+    QThreadPool::globalInstance()->start([self = QPointer<MdEditor>(this), run = m_embedRun, note = filePath().toUtf8(), ids, targets = std::move(targets)] {
+        const rust::Vec<rust::String> paths = find_embeds(rust::Str(note.constData(), size_t(note.size())), targets);
+        QHash<QString, EmbedFile> files;
+        for (qsizetype i = 0; i < ids.size(); ++i) {
+            EmbedFile &f = files[ids[i]];
+            const QString path = fromRust(paths[size_t(i)]);
+            const QFileInfo info(path);
+            const QString suffix = info.suffix().toLower();
+            if (path.isEmpty() || !info.isFile() || suffix == QLatin1String("pdf"))
+                continue;
+            if (suffix == QLatin1String("md") || suffix == QLatin1String("markdown")) {
+                f.kind = 2;
+                f.path = path;
+                continue;
+            }
+            QImageReader reader(path);
+            if (!reader.canRead())
+                continue;
+            f.size = reader.size();
+            f.turned = reader.transformation() & QImageIOHandler::TransformationRotate90;
+            if (!f.size.isValid()) // the format doesn't tell
+                f.size = reader.read().size();
+            if (f.turned)
+                f.size.transpose();
+            if (f.size.isEmpty())
+                continue;
+            f.kind = 1;
+            f.path = path;
+            // The time makes a changed picture load again.
+            QUrl url = QUrl::fromLocalFile(path);
+            url.setQuery(QString::number(info.lastModified().toMSecsSinceEpoch()));
+            f.source = QString::fromLatin1(url.toEncoded());
+        }
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, run, files] {
+                if (self && self->m_embedRun == run)
+                    self->gotEmbeds(files);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void MdEditor::gotEmbeds(const QHash<QString, EmbedFile> &files)
+{
+    bool any = false;
+    for (auto it = files.cbegin(); it != files.cend(); ++it) {
+        EmbedFile &f = m_embedFiles[it.key()];
+        any |= f != *it;
+        f = *it;
+    }
+    if (any)
+        layoutEmbeds();
+}
+
+void MdEditor::refreshEmbeds()
+{
+    if (!m_embedFiles.isEmpty())
+        findEmbeds(true);
+}
+
+void MdEditor::forgetEmbeds()
+{
+    ++m_embedRun;
+    m_embedFiles.clear();
+    m_noteHeights.clear();
+}
+
+void MdEditor::setNoteHeight(const QString &id, qreal height)
+{
+    height = std::ceil(height);
+    if (height <= 0 || m_noteHeights.value(id) == height)
+        return;
+    m_noteHeights[id] = height;
+    m_embedTimer.start(); // several notes may report at once
+}
+
+void MdEditor::layoutEmbeds()
+{
+    if (!m_doc)
+        return;
+    QAbstractTextDocumentLayout *lay = m_doc->documentLayout();
+    QTextBlock seen;
+    qreal before = 0;
+    if (m_vpTop > 0) {
+        seen = m_doc->findBlock(std::max(0, lay->hitTest(QPointF(1, m_vpTop), Qt::FuzzyHit)));
+        before = lay->blockBoundingRect(seen).top();
+    }
+    m_makingRoom = true;
+    applyLayoutFormats(false);
+    m_blockFmtTimer.stop();
+    applyBlockFormats();
+    m_makingRoom = false;
+    scheduleDecorations();
+    if (seen.isValid()) {
+        const qreal dy = lay->blockBoundingRect(seen).top() - before;
+        if (std::abs(dy) > 0.5)
+            emit contentShifted(dy);
+    }
+}
+
+void MdEditor::setEmbeds(const QList<QVariantMap> &shown)
+{
+    // What is drawn for an embed loads a file, so it has to stay with it while
+    // others come and go.
+    const QString idKey = QStringLiteral("id");
+    QVariantList places(m_embeds.size(), QVariantMap());
+    QList<QVariantMap> added;
+    auto isFree = [&](qsizetype i) { return places[i].toMap().isEmpty(); };
+    for (const QVariantMap &m : shown) {
+        qsizetype i = 0;
+        while (i < places.size() && !(isFree(i) && m_embeds[i].toMap().value(idKey) == m.value(idKey)))
+            ++i;
+        if (i < places.size())
+            places[i] = m;
+        else
+            added.append(m);
+    }
+    qsizetype i = 0;
+    for (const QVariantMap &m : std::as_const(added)) {
+        while (i < places.size() && !isFree(i))
+            ++i;
+        if (i < places.size())
+            places[i] = m;
+        else
+            places.append(m);
+    }
+    if (places == m_embeds)
+        return;
+    m_embeds = places;
+    emit embedsChanged();
 }
 
 // ---------------------------------------------------------------- editing
@@ -1544,17 +1891,37 @@ bool MdEditor::open(const QString &path)
         emit dirtyChanged();
         return false;
     }
+    m_excerpt = false;
+    showText(r.text);
+    return true;
+}
+
+bool MdEditor::openEmbed(const QString &path, const QString &section)
+{
+    m_excerpt = true;
+    m_section = section;
+    const QByteArray p = path.toUtf8(), s = section.toUtf8();
+    const LoadResult r = m_engine->load_embed(rust::Str(p.constData(), size_t(p.size())), rust::Str(s.constData(), size_t(s.size())));
+    showText(r.text);
+    m_error = fromRust(r.error);
+    emit dirtyChanged();
+    return r.ok;
+}
+
+void MdEditor::showText(const rust::Vec<uint16_t> &text)
+{
     m_error.clear();
     m_writeError = false;
+    forgetEmbeds();
     applyTheme();
     if (m_doc) {
         m_loading = true;
-        m_doc->setPlainText(fromRust(r.text));
+        m_doc->setPlainText(fromRust(text));
         m_loading = false;
         // setPlainText turns lone CRs into block breaks; keep the mirror
         // identical to what the document holds.
         const QString t = fullText();
-        if (t != fromRust(r.text))
+        if (t != fromRust(text))
             m_engine->resync(toSlice(t), false, 0);
         m_revealLine = m_revealLine2 = -1;
         m_cursor = m_selStart = m_selEnd = 0;
@@ -1568,7 +1935,6 @@ bool MdEditor::open(const QString &path)
     watchFile();
     emit fileChanged();
     emit dirtyChanged();
-    return true;
 }
 
 void MdEditor::markSaved(const QString &err)
@@ -1605,6 +1971,9 @@ bool MdEditor::saveAs(const QString &path)
     markSaved(QString::fromUtf8(e.data(), qsizetype(e.size())));
     watchFile();
     emit fileChanged();
+    // Looked up from another folder now.
+    forgetEmbeds();
+    findEmbeds(false);
     return !m_writeError;
 }
 
@@ -1639,6 +2008,11 @@ void MdEditor::onFileChanged()
 {
     const uint8_t r = m_engine->check_disk();
     watchFile(); // an atomic replace drops the watch
+    if (m_excerpt) {
+        if (r == 1)
+            openEmbed(filePath(), m_section);
+        return;
+    }
     if (r == 1) {
         const int keep = m_cursor;
         rust::Vec<uint16_t> t = m_engine->reload_text();

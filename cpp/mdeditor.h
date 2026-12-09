@@ -4,6 +4,8 @@
 #include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QRectF>
+#include <QtCore/QSize>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtGui/QColor>
@@ -12,9 +14,18 @@
 #include <QtQml/qqmlregistration.h>
 #include <QtQuick/QQuickTextDocument>
 #include <cmath>
+#include <utility>
+
+namespace rust {
+inline namespace cxxbridge1 {
+template <typename T>
+class Vec;
+}
+}
 
 struct Engine; // Rust (src/engine.rs)
 struct EditResult;
+struct Embed;
 struct LineInfo;
 struct Seg;
 class QTextDocument;
@@ -70,6 +81,14 @@ class MdEditor : public QObject
     Q_PROPERTY(QVariantList heads READ heads NOTIFY decorationsChanged)
     /// Footnote numbers: {x, base, px, text, def}.
     Q_PROPERTY(QVariantList notes READ notes NOTIFY decorationsChanged)
+    /// Pictures and notes shown in the text: {kind (1 picture, 2 note), x, y,
+    /// w, h, id, source, turned, path, section, name, start, end}. One that
+    /// stays in view keeps its place in the list; unused places are empty.
+    Q_PROPERTY(QVariantList embeds READ embeds NOTIFY embedsChanged)
+    /// Shown inside another note: notes embedded in this one stay links.
+    Q_PROPERTY(bool nested MEMBER m_nested)
+    /// Making room for embeds: the cursor may move, but nobody moved it.
+    Q_PROPERTY(bool makingRoom READ makingRoom CONSTANT)
 
 public:
     explicit MdEditor(QObject *parent = nullptr);
@@ -118,9 +137,17 @@ public:
     QVariantList rules() const { return m_rules; }
     QVariantList heads() const { return m_heads; }
     QVariantList notes() const { return m_notes; }
+    QVariantList embeds() const { return m_embeds; }
+    bool makingRoom() const { return m_makingRoom; }
 
     /// Load `path` ("" = new empty note). Returns false on a read error.
     Q_INVOKABLE bool open(const QString &path);
+    /// Load a note, or the `section` of it, to show it in another one.
+    Q_INVOKABLE bool openEmbed(const QString &path, const QString &section);
+    /// Look again for the embedded files; they may have changed.
+    Q_INVOKABLE void refreshEmbeds();
+    /// How high the embedded note `id` turned out to be.
+    Q_INVOKABLE void setNoteHeight(const QString &id, qreal height);
     Q_INVOKABLE bool save();
     Q_INVOKABLE bool saveAs(const QString &path);
     /// Save now if there are unsaved changes and a file to save to.
@@ -199,6 +226,9 @@ signals:
     void statsChanged();
     void undoStateChanged();
     void decorationsChanged();
+    void embedsChanged();
+    /// What is above the viewport grew by `dy`.
+    void contentShifted(qreal dy);
     /// Ask the TextEdit to select [anchor, cursor] (cursor last).
     void requestSelection(int anchor, int cursor);
     /// The file changed on disk while there were unsaved edits (conflict =
@@ -243,6 +273,41 @@ private:
     void applyTheme();
     QTextCharFormat charFormat(quint32 style, int kind, int level, bool hidden, bool ghost, quint16 flags,
                                bool quote) const;
+    /// A file that embeds refer to.
+    struct EmbedFile {
+        int kind = 0; // 0 nothing to show (yet), 1 picture, 2 note
+        QString path;
+        QString source; // address of the picture
+        QSize size;
+        bool turned = false; // by its EXIF orientation
+        bool operator==(const EmbedFile &) const = default;
+    };
+    struct Placed {
+        const Embed *embed;
+        const EmbedFile *file;
+        QRectF rect;
+    };
+    /// The embeds of `line`: [first, last).
+    std::pair<const Embed *, const Embed *> embedsOf(int line) const;
+    /// The file to show for an embed, or null.
+    const EmbedFile *shownFile(const Embed &e) const;
+    /// Whether the file stands in place of the embed's source.
+    bool embedReplaced(int line, const Embed &e) const;
+    /// Hash of the embeds of `line` whose source is hidden; 0 when none is.
+    quint32 embedKey(int line) const;
+    /// Whether `line` shows nothing but files.
+    bool onlyFiles(int line) const;
+    /// Where the files of `line` start: below the text of a list item.
+    qreal embedIndent(const QTextBlock &block) const;
+    /// Arrange the files of `line` in rows of `width`; returns their height.
+    qreal placeEmbeds(int line, qreal width, QList<Placed> *out) const;
+    void findEmbeds(bool again);
+    void gotEmbeds(const QHash<QString, EmbedFile> &files);
+    void forgetEmbeds();
+    /// Make room for embeds whose size changed; what is in view stays there.
+    void layoutEmbeds();
+    void setEmbeds(const QList<QVariantMap> &shown);
+    void showText(const rust::Vec<uint16_t> &text);
     void markSaved(const QString &err);
     void watchFile();
     void onFileChanged();
@@ -280,7 +345,16 @@ private:
     int m_revealLine = -1;
     int m_revealLine2 = -1;
 
-    QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules, m_heads, m_notes;
+    QVariantList m_bullets, m_tasks, m_blocks, m_bars, m_rules, m_heads, m_notes, m_embeds;
+    bool m_nested = false;
+    bool m_makingRoom = false;
+    QString m_section; // of an openEmbed()
+    bool m_excerpt = false;
+    QHash<QString, EmbedFile> m_embedFiles; // by embedId()
+    QHash<QString, qreal> m_noteHeights;
+    int m_embedRun = 0; // results of earlier notes are dropped
+    QTimer m_findTimer;
+    QTimer m_embedTimer;
     QTimer m_blockFmtTimer;
     QTimer m_decoTimer;
     QTimer m_themeTimer;

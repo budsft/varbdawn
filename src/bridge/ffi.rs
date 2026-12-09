@@ -32,6 +32,24 @@ pub mod ffi {
         hash: u32,
     }
 
+    /// See [`crate::md::Embed`].
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct Embed {
+        line: u32,
+        start: u32,
+        end: u32,
+        width: u32,
+        height: u32,
+        wiki: bool,
+        target: String,
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct EmbedTarget {
+        wiki: bool,
+        target: String,
+    }
+
     #[derive(Clone, Debug, Default)]
     struct EditOp {
         pos: usize,
@@ -155,7 +173,10 @@ pub mod ffi {
         /// Every type Obsidian knows, the ones that look alike in a row.
         fn callout_types() -> Vec<CalloutType>;
         fn callout_title(name: &str) -> String;
-        fn embed_path(self: &Engine, target: &str) -> String;
+        fn embeds(self: &Engine) -> &[Embed];
+        /// The files that embeds in `note` refer to ("" = not found). May walk
+        /// the whole vault, so this runs in a thread of its own.
+        fn find_embeds(note: &str, targets: &Vec<EmbedTarget>) -> Vec<String>;
 
         // ---- undo
         fn undo(self: &mut Engine) -> EditResult;
@@ -173,6 +194,8 @@ pub mod ffi {
 
         // ---- files
         fn load(self: &mut Engine, path: &str) -> LoadResult;
+        /// Load a note, or a section of it, to show it in another one.
+        fn load_embed(self: &mut Engine, path: &str, section: &str) -> LoadResult;
         fn path(self: &Engine) -> String;
         fn file_name(self: &Engine) -> String;
         fn is_dirty(self: &Engine) -> bool;
@@ -199,5 +222,5 @@ pub mod ffi {
 
 pub use ffi::*;
 
-use crate::engine::{callout_types, engine_new, Engine};
+use crate::engine::{callout_types, engine_new, find_embeds, Engine};
 use crate::md::obsidian::callout_title;

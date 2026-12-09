@@ -3,6 +3,7 @@
 //! Obsidian does: same folder, then the attachment folder, then anywhere in
 //! the vault by file name.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub fn vault_root(file: &Path) -> Option<PathBuf> {
@@ -43,6 +44,56 @@ fn with_md(name: &str) -> String {
     }
 }
 
+/// `name` relative to the note, the vault root or the attachment folder.
+fn near(note: &Path, root: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let dir = note.parent()?;
+    // Also handles `folder/note` paths.
+    let p = dir.join(name);
+    if p.exists() {
+        return Some(p);
+    }
+    let root = root?;
+    let p = root.join(name);
+    if p.exists() {
+        return Some(p);
+    }
+    Some(attachment_folder(root, dir)?.join(name)).filter(|p| p.exists())
+}
+
+/// Look for files anywhere in the vault by name, all in one (bounded) walk.
+fn search(root: &Path, names: &[String]) -> Vec<Option<PathBuf>> {
+    let bases: Vec<_> = names.iter().map(|n| Path::new(n).file_name().map(OsStr::to_os_string)).collect();
+    let mut found = vec![None; names.len()];
+    let mut missing = bases.iter().flatten().count();
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(d) = stack.pop().filter(|_| missing > 0) {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 50_000 {
+                return found;
+            }
+            let fname = e.file_name();
+            if fname.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(e.path());
+                continue;
+            }
+            for (base, slot) in bases.iter().zip(&mut found) {
+                if slot.is_none() && base.as_ref().is_some_and(|b| fname.eq_ignore_ascii_case(b)) {
+                    *slot = Some(e.path());
+                    missing -= 1;
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Resolve a wikilink / embed target relative to `note`.
 pub fn resolve(note: &Path, target: &str) -> Option<PathBuf> {
     let t = clean_target(target);
@@ -50,51 +101,45 @@ pub fn resolve(note: &Path, target: &str) -> Option<PathBuf> {
         return Some(note.to_path_buf());
     }
     let name = with_md(t);
-    let dir = note.parent()?;
     let root = vault_root(note);
-    // 1. Relative to the note (also handles `folder/note` paths).
-    let p = dir.join(&name);
-    if p.exists() {
-        return Some(p);
-    }
-    if let Some(root) = &root {
-        // 2. Relative to the vault root.
-        let p = root.join(&name);
-        if p.exists() {
-            return Some(p);
-        }
-        // 3. The attachment folder.
-        if let Some(att) = attachment_folder(root, dir) {
-            let p = att.join(&name);
-            if p.exists() {
-                return Some(p);
+    near(note, root.as_deref(), &name).or_else(|| search(root.as_deref()?, &[name]).pop()?)
+}
+
+/// Resolve the targets of embeds, given with whether they are `![[wiki]]`
+/// ones. Finds the same files as [`resolve`] and [`resolve_dest`], but walks
+/// the vault at most once.
+pub fn resolve_embeds(note: Option<&Path>, targets: &[(&str, bool)]) -> Vec<Option<PathBuf>> {
+    let root = note.and_then(vault_root);
+    let mut out = vec![None; targets.len()];
+    let (mut names, mut slots) = (Vec::new(), Vec::new());
+    for (i, &(target, wiki)) in targets.iter().enumerate() {
+        let decoded = if wiki { target.to_string() } else { percent_decode(target.split('#').next().unwrap_or(target)) };
+        if !wiki {
+            let p = note.and_then(Path::parent).map_or_else(|| PathBuf::from(&decoded), |d| d.join(&decoded));
+            if !decoded.is_empty() && p.is_absolute() && p.exists() {
+                out[i] = Some(p);
+                continue;
             }
         }
-        // 4. Anywhere in the vault by file name (bounded walk).
-        let base = Path::new(&name).file_name()?.to_os_string();
-        let mut stack = vec![root.clone()];
-        let mut seen = 0usize;
-        while let Some(d) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                seen += 1;
-                if seen > 50_000 {
-                    return None;
-                }
-                let fname = e.file_name();
-                if fname.to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_dir() {
-                    stack.push(e.path());
-                } else if fname.eq_ignore_ascii_case(&base) {
-                    return Some(e.path());
-                }
-            }
+        let Some(note) = note else { continue };
+        let t = clean_target(&decoded);
+        if t.is_empty() {
+            out[i] = Some(note.to_path_buf());
+            continue;
+        }
+        let name = with_md(t);
+        out[i] = near(note, root.as_deref(), &name);
+        if out[i].is_none() {
+            names.push(name);
+            slots.push(i);
         }
     }
-    None
+    if let Some(root) = root.filter(|_| !names.is_empty()) {
+        for (i, p) in slots.into_iter().zip(search(&root, &names)) {
+            out[i] = p;
+        }
+    }
+    out
 }
 
 /// Resolve a markdown link destination (`[x](dest)`): URLs pass through,
@@ -160,6 +205,19 @@ mod tests {
         assert!(resolve(&note, "missing").is_none());
         assert_eq!(resolve_dest(Some(&note), "deep/Target%20Note.md"), root.join("notes/deep/Target Note.md").to_string_lossy());
         assert_eq!(resolve_dest(Some(&note), "https://x.org/a"), "https://x.org/a");
+        fs::write(root.join("notes/deep/Photo 1.JPG"), "").unwrap();
+        let embeds = [("pic.png", true), ("photo 1.jpg", true), ("../assets/pic.png", false), ("Photo%201.JPG", false), ("gone.png", true), ("#Here", true), ("Target Note#H", true)];
+        let found = resolve_embeds(Some(&note), &embeds);
+        assert_eq!(found[0].as_deref(), Some(root.join("assets/pic.png").as_path()));
+        assert_eq!(found[1].as_deref(), Some(root.join("notes/deep/Photo 1.JPG").as_path()));
+        assert_eq!(found[2].as_deref(), Some(root.join("notes/../assets/pic.png").as_path()));
+        assert_eq!(found[3], found[1]);
+        assert_eq!(found[4], None);
+        assert_eq!(found[5].as_deref(), Some(note.as_path()));
+        assert_eq!(found[6].as_deref(), Some(root.join("notes/deep/Target Note.md").as_path()));
+        // A note without a file has only absolute paths.
+        let abs = root.join("assets/pic.png").to_string_lossy().into_owned();
+        assert_eq!(resolve_embeds(None, &[(&abs, false), ("pic.png", true), ("pic.png", false)]), [Some(root.join("assets/pic.png")), None, None]);
         fs::remove_dir_all(&root).unwrap();
     }
 }

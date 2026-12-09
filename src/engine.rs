@@ -1,7 +1,7 @@
 //! Per-window editor state behind the C++ `MdEditor`: text mirror + undo,
 //! markdown analysis, smart edits and the file on disk.
 
-use crate::bridge::ffi::{CalloutHit, CalloutType, EditOp, EditResult, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
+use crate::bridge::ffi::{CalloutHit, CalloutType, EditOp, EditResult, Embed, EmbedTarget, HeadingItem, FootnoteHit, LineInfo, LinkHit, LinkInfo, LoadResult, Seg};
 use crate::doc::{self, FileState};
 use crate::edit::{self, Edit, Prefs};
 use crate::link;
@@ -25,14 +25,24 @@ pub struct Engine {
     /// Revision of the text that matches the file on disk.
     saved_rev: u64,
     pending_reload: Vec<u16>,
+    /// The text is an excerpt shown in another note; never saved.
+    excerpt: bool,
 }
 
 pub fn engine_new() -> Box<Engine> {
-    Box::new(Engine { text: TextModel::default(), analysis: Analysis::default(), prefs: Prefs::default(), file: None, saved_rev: 0, pending_reload: Vec::new() })
+    Box::new(Engine { text: TextModel::default(), analysis: Analysis::default(), prefs: Prefs::default(), file: None, saved_rev: 0, pending_reload: Vec::new(), excerpt: false })
 }
 
 pub fn callout_types() -> Vec<CalloutType> {
     obsidian::CALLOUT_TYPES.iter().map(|&(name, kind)| CalloutType { name: name.to_string(), kind }).collect()
+}
+
+// `&Vec`: what cxx passes for a `rust::Vec`.
+#[allow(clippy::ptr_arg)]
+pub fn find_embeds(note: &str, targets: &Vec<EmbedTarget>) -> Vec<String> {
+    let note = (!note.is_empty()).then(|| Path::new(note));
+    let targets: Vec<_> = targets.iter().map(|t| (t.target.as_str(), t.wiki)).collect();
+    vault::resolve_embeds(note, &targets).into_iter().map(|p| p.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect()
 }
 
 fn to_ffi_ops(ops: Vec<Op>) -> Vec<EditOp> {
@@ -189,16 +199,8 @@ impl Engine {
         LinkHit { found: true, wiki: l.wiki, embed: l.embed, start: l.start as usize, end: l.end as usize, resolved, target: l.target.clone() }
     }
 
-    /// Absolute path of an embedded file (image), or "".
-    pub fn embed_path(&self, target: &str) -> String {
-        let Some(note) = self.file.as_ref().map(|f| f.path.as_path()) else { return String::new() };
-        vault::resolve(note, target)
-            .or_else(|| {
-                let r = vault::resolve_dest(Some(note), target);
-                (!r.is_empty()).then(|| PathBuf::from(r))
-            })
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default()
+    pub fn embeds(&self) -> &[Embed] {
+        &self.analysis.embeds
     }
 
     // ---- undo
@@ -273,6 +275,7 @@ impl Engine {
 
     // ---- files
     pub fn load(&mut self, path: &str) -> LoadResult {
+        self.excerpt = false;
         if path.is_empty() {
             self.file = None;
             self.text.reset(Vec::new());
@@ -289,6 +292,28 @@ impl Engine {
                 LoadResult { ok: true, read_only, error: String::new(), text: l.text, path: p }
             }
             Err(e) => LoadResult { ok: false, error: e.to_string(), path: path.to_string(), ..Default::default() },
+        }
+    }
+
+    pub fn load_embed(&mut self, path: &str, section: &str) -> LoadResult {
+        let full = self.load(path);
+        self.excerpt = true;
+        if !full.ok {
+            self.text.reset(Vec::new());
+            return full;
+        }
+        match md::embed::excerpt(&String::from_utf16_lossy(&full.text), section) {
+            Some(t) => {
+                let text: Vec<u16> = t.encode_utf16().collect();
+                self.text.reset(text.clone());
+                self.saved_rev = self.text.revision();
+                LoadResult { read_only: true, text, ..full }
+            }
+            None => {
+                self.text.reset(Vec::new());
+                self.saved_rev = self.text.revision();
+                LoadResult { ok: false, error: format!("Not found: {section}"), ..Default::default() }
+            }
         }
     }
 
@@ -313,11 +338,14 @@ impl Engine {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.file.as_ref().is_some_and(|f| f.lossy)
+        self.excerpt || self.file.as_ref().is_some_and(|f| f.lossy)
     }
 
     /// Save to the current file. Returns an error message, or "".
     pub fn save(&mut self) -> String {
+        if self.excerpt {
+            return "Shown in another note; not saved from here".into();
+        }
         let Some(f) = self.file.as_mut() else { return "No file name".into() };
         if f.lossy {
             return "File is not valid UTF-8; opened read-only".into();

@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtTest
 import Varbdawn
@@ -149,6 +150,7 @@ Item {
         contextMenu();
         insertMenu();
         calloutTypes();
+        embeds();
 
         App.log(failures === 0 ? "SELFTEST PASS" : "SELFTEST FAIL (" + failures + ")");
         Qt.exit(failures === 0 ? 0 : 1);
@@ -474,6 +476,111 @@ Item {
         for (let n = 0; md.canUndo && n < 100; n++)
             md.undo();
         check("long note: undone", md.documentText() === "", md.documentText().length);
+    }
+
+    // Pictures and notes in the text. Writes its files to the runtime folder.
+    Rectangle { id: sample; width: 120; height: 80; color: "#12ab34"; z: 100; visible: false; parent: t.win.contentItem }
+    function shownEmbeds() { return md.embeds.filter(e => e.kind).map(e => Object.assign({}, e)) }
+    function until(f) {
+        for (let i = 0; i < 100 && !f(); i++)
+            mouse.wait(20);
+        mouse.wait(60);
+        return f();
+    }
+    /// Colour on screen at a point of the text.
+    function colorAt(x, y) {
+        const p = edit.mapToItem(win.contentItem, x, y);
+        return String(mouse.grabImage(win.contentItem).pixel(Math.round(p.x), Math.round(p.y)));
+    }
+    function embeds() {
+        const dir = String(StandardPaths.writableLocation(StandardPaths.RuntimeLocation)).replace("file://", "");
+        sample.visible = true;
+        mouse.wait(60);
+        mouse.grabImage(sample).save(dir + "/varbdawn-selftest.png");
+        sample.visible = false;
+        reset("# One\nfirst\n\n# Two\nsecond **part**\nline\n", 0);
+        check("embeds: other note written", md.saveAs(dir + "/varbdawn-selftest-other.md"), md.errorString);
+        const pic = "![[varbdawn-selftest.png]]";
+        const text = "top\n\n" + pic + "\n\nmid ![a|60](varbdawn-selftest.png) words\n\n![[nothing.png]]\n\nend";
+        reset(text, 0);
+        check("embeds: note written", md.saveAs(dir + "/varbdawn-selftest.md"), md.errorString);
+        check("pictures found", until(() => shownEmbeds().length === 2), JSON.stringify(md.embeds));
+        const [a, b] = shownEmbeds(), mid = text.indexOf("mid"), y = pos => edit.positionToRectangle(pos).y;
+        check("picture sizes", a.w === 120 && a.h === 80 && b.w === 60 && b.h === 40, JSON.stringify([a, b]));
+        check("source hidden", md.shownLine(2) === "" && md.shownLine(4) === "mid  words", md.shownLine(2) + "|" + md.shownLine(4));
+        check("missing file stays a link", md.shownLine(6) === "nothing.png", md.shownLine(6));
+        check("text makes room", y(mid) >= a.y + a.h && y(text.indexOf("![[nothing")) >= b.y + b.h && b.y > y(mid), y(mid));
+        until(() => colorAt(a.x + 60, a.y + 40) === "#12ab34");
+        check("picture drawn", colorAt(a.x + 60, a.y + 40) === "#12ab34" && colorAt(b.x + 30, b.y + 20) === "#12ab34", colorAt(a.x + 60, a.y + 40));
+
+        const before = y(mid);
+        mouse.mouseClick(edit, a.x + 50, a.y + 30);
+        mouse.wait(100);
+        check("click shows the source", md.shownLine(2) === pic && edit.cursorPosition === text.indexOf(pic) + pic.length, md.shownLine(2) + " " + edit.cursorPosition);
+        check("picture stays below it", shownEmbeds()[0].y >= y(text.indexOf(pic)) + 16 && y(mid) > before, JSON.stringify(shownEmbeds()[0]));
+        edit.cursorPosition = 0;
+        mouse.wait(100);
+        check("leaving hides it again", md.shownLine(2) === "" && y(mid) === before, y(mid) + " vs " + before);
+
+        typeText("x\n");
+        mouse.wait(60);
+        check("picture moves with the text", md.embeds[0].id === a.id && md.embeds[0].y > a.y, JSON.stringify(md.embeds[0]));
+        synced("embeds");
+        md.undo();
+        while (md.documentText() !== text && md.canUndo)
+            md.undo();
+        win.setMode(1);
+        mouse.wait(100);
+        check("none in source mode", shownEmbeds().length === 0 && md.shownLine(2) === pic, shownEmbeds().length);
+        win.setMode(2);
+        mouse.wait(100);
+        check("pictures in reading view", shownEmbeds().length === 2 && md.shownLine(2) === "");
+        win.setMode(0);
+        win.setZoom(2);
+        mouse.wait(100);
+        check("zoom scales pictures", shownEmbeds()[0].w === 240, JSON.stringify(shownEmbeds()[0]));
+        win.setZoom(1);
+
+        const note = "top\n\n![[varbdawn-selftest-other#Two]]\n\nend";
+        reset(note, 0);
+        until(() => shownEmbeds().length === 1 && shownEmbeds()[0].h !== 72);
+        const n = shownEmbeds()[0];
+        check("note embedded", n && n.kind === 2 && n.section === "Two" && n.name === "varbdawn-selftest-other", JSON.stringify(n));
+        // Title, heading and two lines.
+        check("room for its text", n.h > 100 && n.h < 200 && y(note.indexOf("end")) >= n.y + n.h, n.h);
+        mouse.mouseClick(edit, n.x + 100, n.y + n.h - 20);
+        mouse.wait(100);
+        check("click shows the note's source", md.shownLine(2) === "![[varbdawn-selftest-other#Two]]", md.shownLine(2));
+
+        // Files that change: a picture, and the note itself with a part of it
+        // shown further up.
+        reset("top\n\n" + pic + "\n\n![[#Part]]\n\n# Part\nwords", 0);
+        md.save();
+        until(() => shownEmbeds().length === 2 && shownEmbeds()[1].h !== 72);
+        sample.width = 90;
+        sample.color = "#ab1234";
+        sample.visible = true;
+        mouse.wait(60);
+        mouse.grabImage(sample).save(dir + "/varbdawn-selftest.png");
+        sample.visible = false;
+        md.refreshEmbeds();
+        until(() => shownEmbeds()[0].w === 90 && colorAt(40, shownEmbeds()[0].y + 40) === "#ab1234");
+        check("changed picture loads again", shownEmbeds()[0].w === 90 && colorAt(40, shownEmbeds()[0].y + 40) === "#ab1234", colorAt(40, shownEmbeds()[0].y + 40));
+        const part = shownEmbeds()[1].h;
+        edit.insert(edit.length, "\nmore\nand more");
+        md.save();
+        check("embedded text follows its file", until(() => shownEmbeds()[1].h > part + 40), shownEmbeds()[1].h + " vs " + part);
+
+        // A note far above the view grows: what is in view stays there.
+        const far = "top\n\n![[varbdawn-selftest-other]]\n\n" + "line of text\n".repeat(200) + "\nend";
+        reset(far, 0);
+        until(() => shownEmbeds().length === 1 && shownEmbeds()[0].h !== 72);
+        flick.contentY = 2000;
+        mouse.wait(60);
+        const at = edit.positionAt(5, flick.contentY - edit.y + 100), was = y(at) - flick.contentY;
+        md.setNoteHeight("wvarbdawn-selftest-other", 900);
+        mouse.wait(100);
+        check("text in view stays put", Math.abs(y(at) - flick.contentY - was) < 1 && flick.contentY > 2400, (y(at) - flick.contentY) + " vs " + was + " at " + flick.contentY);
     }
 
     /// Centre of the character at `pos`, in edit coordinates.

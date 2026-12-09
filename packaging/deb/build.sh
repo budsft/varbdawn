@@ -83,7 +83,7 @@ Architecture: $arch
 Maintainer: $maintainer
 Installed-Size: $(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
 Depends: $depends
-Recommends: qt6-wayland, kf6-breeze-icon-theme
+Recommends: qt6-wayland, kf6-breeze-icon-theme, qt6-image-formats-plugins
 Section: editors
 Priority: optional
 Homepage: https://github.com/budsft/varbdawn
