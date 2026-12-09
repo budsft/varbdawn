@@ -12,6 +12,7 @@
 
 pub mod embed;
 pub mod obsidian;
+pub mod table;
 #[cfg(test)]
 mod tests;
 
@@ -120,7 +121,11 @@ pub mod flag {
 // the line; `hash` covers everything that affects formatting.
 // Embed: `![[file]]` or `![alt](file)`; `start` / `end` are offsets in the
 // line, `width` / `height` the size asked for (`|300x200`), 0 = none.
-pub use crate::bridge::ffi::{Embed, LineInfo, Seg};
+// Table: `rows` lines from line `first` on; its rows are those from
+// `row_start` on, the second one the delimiter row, which has no cells.
+// `aligns`: 0 none, 1 left, 2 centre, 3 right. Cell: what is between the
+// spaces around it, as offsets in the line.
+pub use crate::bridge::ffi::{Cell, Embed, LineInfo, Seg, Table, TableRow};
 
 /// A heading for the outline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +164,10 @@ pub struct Analysis {
     pub footnotes: Vec<Footnote>,
     /// Files to show in the text, in its order.
     pub embeds: Vec<Embed>,
+    /// Tables that can be shown as a grid.
+    pub tables: Vec<Table>,
+    pub table_rows: Vec<TableRow>,
+    pub cells: Vec<Cell>,
     pub words: u32,
     pub chars: u32,
 }
@@ -289,6 +298,7 @@ pub fn analyze(text: &str) -> Analysis {
     };
 
     let mut footnotes: Vec<FootnoteRange> = Vec::new();
+    let mut tables: Vec<(usize, usize, Vec<u8>)> = Vec::new();
     for (ev, r) in Parser::new_ext(text, options()).into_offset_iter() {
         match ev {
             Event::Start(tag) => {
@@ -446,7 +456,7 @@ pub fn analyze(text: &str) -> Analysis {
                         stack.push(Open { child_start: None, child_end: r.start });
                         continue;
                     }
-                    Tag::Table(_) => {
+                    Tag::Table(aligns) => {
                         let (l0, l1) = (line_of(r.start), line_of(r.end.saturating_sub(1).max(r.start)));
                         for st in &mut ls[l0..=l1] {
                             st.kind = kind::TABLE;
@@ -455,26 +465,7 @@ pub fn analyze(text: &str) -> Analysis {
                         if l0 < l1 {
                             ls[l0 + 1].kind = kind::TABLE_DELIM;
                         }
-                        // Pipes and the delimiter row are markers.
-                        for l in l0..=l1 {
-                            let lr = line_bytes[l]..line_end(l);
-                            if ls[l].kind == kind::TABLE_DELIM {
-                                spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER, reveal: lr });
-                                continue;
-                            }
-                            let mut in_code = false;
-                            let bytes = text.as_bytes();
-                            let mut i = lr.start;
-                            while i < lr.end {
-                                match bytes[i] {
-                                    b'`' => in_code = !in_code,
-                                    b'\\' => i += 1,
-                                    b'|' if !in_code => spans.push(Span { start: i, end: i + 1, style: style::MARKER, reveal: lr.clone() }),
-                                    _ => {}
-                                }
-                                i += 1;
-                            }
-                        }
+                        tables.push((l0, l1, aligns.iter().map(|&a| a as u8).collect()));
                     }
                     Tag::MetadataBlock(_) => {
                         let (l0, l1) = (line_of(r.start), line_of(r.end.saturating_sub(1).max(r.start)));
@@ -609,19 +600,7 @@ pub fn analyze(text: &str) -> Analysis {
         }
         let lr = line_bytes[l]..line_end(l);
         let bytes = &text.as_bytes()[lr.clone()];
-        let mut i = 0;
-        let mut seen = 0;
-        while seen < ls[l].quote {
-            let sp = bytes[i..].iter().take_while(|&&b| b == b' ').count();
-            if sp > 3 || bytes.get(i + sp) != Some(&b'>') {
-                break;
-            }
-            i += sp + 1;
-            if bytes.get(i) == Some(&b' ') {
-                i += 1;
-            }
-            seen += 1;
-        }
+        let i = quote_prefix(bytes, ls[l].quote);
         if i > 0 {
             spans.push(Span { start: lr.start, end: lr.start + i, style: style::MARKER | style::COLLAPSE, reveal: lr.clone() });
         }
@@ -631,6 +610,25 @@ pub fn analyze(text: &str) -> Analysis {
     // Comments, highlights, tags, bare URLs.
     excluded.sort_by_key(|r| r.start);
     obsidian::inline(text, &line_bytes, &line_end, &mut ls, &excluded, &mut spans, &mut links);
+
+    // Table rows: pipes are markers, and so is the `\` of a `\|`.
+    for (l0, l1, _) in &tables {
+        for l in *l0..=*l1 {
+            let lr = line_bytes[l]..line_end(l);
+            if ls[l].kind == kind::TABLE_DELIM {
+                spans.push(Span { start: lr.start, end: lr.end, style: style::MARKER, reveal: lr });
+                continue;
+            }
+            for (i, _) in text[lr.clone()].match_indices('|') {
+                let p = lr.start + i;
+                if i == 0 || text.as_bytes()[p - 1] != b'\\' {
+                    spans.push(Span { start: p, end: p + 1, style: style::MARKER, reveal: lr.clone() });
+                } else if !links.iter().any(|k| k.0.contains(&p)) {
+                    spans.push(Span { start: p - 1, end: p, style: style::MARKER | style::COLLAPSE, reveal: p - 1..p + 1 });
+                }
+            }
+        }
+    }
 
     // ---- flatten spans into per-line segments
     let map = OffsetMap::new(text, &line_bytes);
@@ -748,6 +746,27 @@ pub fn analyze(text: &str) -> Analysis {
         out.lines.push(info);
     }
 
+    for (l0, l1, aligns) in tables {
+        // One that starts behind a list marker or is commented out stays as it is.
+        if l1 == l0 || ls[l0..=l1].iter().any(|s| !matches!(s.list, list::NONE | list::CONT) || s.flags & flag::COMMENT != 0) {
+            continue;
+        }
+        let row_start = out.table_rows.len() as u32;
+        let mut cols = aligns.len();
+        for l in l0..=l1 {
+            let cell_start = out.cells.len() as u32;
+            if ls[l].kind != kind::TABLE_DELIM {
+                let line = &text[line_bytes[l]..line_end(l)];
+                let from = quote_prefix(line.as_bytes(), ls[l].quote);
+                let to16 = |b: usize| map.u16(text, line_bytes[l] + from + b) - map.u16(text, line_bytes[l]);
+                out.cells.extend(table::cells(&line[from..]).into_iter().map(|c| Cell { start: to16(c.start), end: to16(c.end) }));
+            }
+            let cells = out.cells.len() as u32 - cell_start;
+            cols = cols.max(cells as usize);
+            out.table_rows.push(TableRow { cell_start, cells });
+        }
+        out.tables.push(Table { first: l0 as u32, rows: (l1 - l0 + 1) as u32, cols: cols as u32, row_start, aligns });
+    }
     for (lvl, l, r) in headings {
         let t = text[r.start.min(text.len())..r.end.min(text.len())].trim().trim_end_matches('#').trim();
         out.headings.push(Heading { level: lvl, line: l as u32, text: t.to_string() });
@@ -793,6 +812,22 @@ fn footnote_spans(footnotes: &[FootnoteRange], line_end: impl Fn(usize) -> usize
             spans.push(Span { start: r.end - 1, end: r.end, style: bits, reveal });
         }
     }
+}
+
+/// Length of the `> ` markers before a line that is `depth` quotes deep.
+pub fn quote_prefix(bytes: &[u8], depth: u8) -> usize {
+    let mut i = 0;
+    for _ in 0..depth {
+        let sp = bytes[i..].iter().take_while(|&&b| b == b' ').count();
+        if sp > 3 || bytes.get(i + sp) != Some(&b'>') {
+            break;
+        }
+        i += sp + 1;
+        if bytes.get(i) == Some(&b' ') {
+            i += 1;
+        }
+    }
+    i
 }
 
 /// Indentation (in UTF-16 units) of a continuation line.

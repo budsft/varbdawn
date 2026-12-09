@@ -162,12 +162,22 @@ Window {
     readonly property bool linkCardOpen: linkLoader.item !== null && linkLoader.item.opened
 
     /// The footnote or link drawn at a point of the text: linkInfo() or
-    /// footnoteAt() with `kind`, or null. `embedded`: at the file it shows.
+    /// footnoteAt() with `kind`, or null. `embedded`: at the file it shows, or
+    /// in a table cell that is drawn.
     function hitAt(x, y) {
         const e = md.embeds.find(e => e.kind && x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h);
         if (e) {
             const h = md.linkInfo(e.start);
             h.kind = "link";
+            h.embedded = true;
+            return h;
+        }
+        const cell = md.cellAt(x, y);
+        if (cell.pos >= 0) {
+            const f = md.footnoteAt(cell.pos), l = md.linkInfo(cell.pos), h = f.found ? f : l;
+            if (!cell.on || !h.found)
+                return null;
+            h.kind = f.found ? "footnote" : "link";
             h.embedded = true;
             return h;
         }
@@ -188,6 +198,30 @@ Window {
             }
         }
         return null;
+    }
+    /// The position in the text nearest to a point.
+    function posAt(x, y) {
+        const cell = md.cellAt(x, y).pos;
+        return cell >= 0 ? cell : edit.positionAt(x, y);
+    }
+    /// A click on the text. Live Preview: it opens a link, Ctrl+click shows its
+    /// source; Ctrl+click goes to a footnote and back. Reading view: a click
+    /// does either. Source mode: Ctrl+click does. `anchor` and `cursor` are
+    /// from before the click.
+    function tapped(x, y, ctrl, anchor, cursor) {
+        const hit = hitAt(x, y);
+        if (!hit)
+            return;
+        if (hit.kind === "footnote") {
+            if (ctrl || md.mode === 2)
+                goToFootnote(hit);
+        } else if (md.mode === 2 || ctrl === (md.mode === 1)) {
+            // Where the source is showing, a click just edits it.
+            if (isRevealed(hit, cursor) || !followLink(hit.start))
+                return;
+            // Opening a link leaves the cursor where it was.
+            pinned(() => edit.select(anchor, cursor));
+        }
     }
     /// Whether the cursor is in it, so its source is showing.
     function isRevealed(hit, cursor) {
@@ -430,7 +464,7 @@ Window {
             preventStealing: true
             property int from: 0
             function posAt(m) {
-                return edit.positionAt(Math.max(0, Math.min(edit.width, m.x - edit.x)), Math.max(0, m.y - edit.y));
+                return win.posAt(Math.max(0, Math.min(edit.width, m.x - edit.x)), Math.max(0, m.y - edit.y));
             }
             onPressed: (m) => {
                 edit.forceActiveFocus();
@@ -499,7 +533,7 @@ Window {
                 viewportTop: flick.contentY - edit.y
                 viewportHeight: flick.height
                 textWidth: edit.width
-                holdReveal: press.active || margins.selecting || win.contextOpen || win.linkCardOpen || win.calloutOpen
+                holdReveal: press.active || margins.selecting || (tableLoader.item !== null && tableLoader.item.selecting) || win.contextOpen || win.linkCardOpen || win.calloutOpen
                 autosave: Settings.autosave
                 autosaveDelay: Settings.autosaveDelayMs
                 onRequestSelection: (anchor, cursor) => {
@@ -536,6 +570,13 @@ Window {
                 onNeededChanged: if (needed && !item) setSource("Embeds.qml", { md: md, theme: theme, win: win, editor: edit })
             }
 
+            Loader {
+                id: tableLoader
+                readonly property bool needed: md.hasTables
+                anchors.fill: parent
+                onNeededChanged: if (needed && !item) setSource("Tables.qml", { md: md, theme: theme, win: win, editor: edit })
+            }
+
             // Passive; sees the press before the TextEdit moves the cursor.
             PointHandler {
                 id: press
@@ -551,28 +592,11 @@ Window {
                 }
             }
 
-            // Live Preview: a click opens a link, Ctrl+click shows its source;
-            // Ctrl+click goes to a footnote and back. Reading view: a click
-            // does either. Source mode: Ctrl+click does.
             TapHandler {
                 acceptedButtons: Qt.LeftButton
                 onTapped: (tap) => { // `tap` has no modifiers; the handler's `point` does
-                    if (tapCount > 1)
-                        return;
-                    const ctrl = (point.modifiers & Qt.ControlModifier) !== 0;
-                    const hit = win.hitAt(tap.position.x, tap.position.y);
-                    if (!hit)
-                        return;
-                    if (hit.kind === "footnote") {
-                        if (ctrl || md.mode === 2)
-                            win.goToFootnote(hit);
-                    } else if (md.mode === 2 || ctrl === (md.mode === 1)) {
-                        // Where the source is showing, a click just edits it.
-                        if (win.isRevealed(hit, press.cursor) || !win.followLink(hit.start))
-                            return;
-                        // Opening a link leaves the cursor where it was.
-                        win.pinned(() => edit.select(press.anchor, press.cursor));
-                    }
+                    if (tapCount === 1)
+                        win.tapped(tap.position.x, tap.position.y, (point.modifiers & Qt.ControlModifier) !== 0, press.anchor, press.cursor);
                 }
             }
         }

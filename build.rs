@@ -23,6 +23,7 @@ fn main() {
         "qml/PanelButton.qml",
         "qml/Embeds.qml",
         "qml/NoteEmbed.qml",
+        "qml/Tables.qml",
         "qml/HoverCard.qml",
         "qml/LinkCard.qml",
         "qml/EditMenu.qml",
@@ -36,7 +37,7 @@ fn main() {
     .qt_module("Gui")
     .qt_module("Quick")
     .files(["src/bridge/app.rs", "src/bridge/settings.rs", "src/bridge/ffi.rs"])
-    .cpp_files(["cpp/mdeditor.h", "cpp/mdeditor.cpp", "cpp/helpers.h", "cpp/helpers.cpp"]);
+    .cpp_files(["cpp/mdeditor.h", "cpp/mdeditor.cpp", "cpp/tablelayer.h", "cpp/tablelayer.cpp", "cpp/helpers.h", "cpp/helpers.cpp"]);
 
     let builder = unsafe {
         builder.cc_builder(|cc| {

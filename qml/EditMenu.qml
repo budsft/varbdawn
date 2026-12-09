@@ -27,6 +27,11 @@ Item {
     property bool hasSelection: false
     /// calloutAt() of the rendered callout under the pointer, or null.
     property var callout: null
+    /// tableAt() of the clicked cell.
+    property var table: ({ found: false, row: 0, align: 0 })
+    function editTable(what) {
+        act(() => { dropWord(clicked); md.editTable(what); });
+    }
     /// The cursor before the click.
     property int before: 0
 
@@ -34,7 +39,8 @@ Item {
         const p = edit.mapFromItem(null, sx, sy);
         before = edit.cursorPosition;
         hit = win.hitAt(p.x, p.y);
-        clicked = hit && hit.embedded ? hit.end : edit.positionAt(p.x, p.y);
+        clicked = hit && hit.embedded ? hit.end : win.posAt(p.x, p.y);
+        table = canEdit && md.mode === 0 ? md.tableAt(clicked) : { found: false, row: 0, align: 0 };
         used = false;
         autoWord = false;
         edit.forceActiveFocus();
@@ -46,9 +52,9 @@ Item {
         types = callout ? md.calloutTypes().filter(t => common.includes(t.name) || t.name === c.name.toLowerCase()) : [];
         for (let i = 0; i < menu.count; i++) {
             const item = menu.itemAt(i);
-            if (item.subMenu === typeMenu) {
-                item.visible = callout !== null;
-                item.height = callout ? item.implicitHeight : 0;
+            if (item.subMenu === typeMenu || item.subMenu === tableMenu) {
+                item.visible = item.subMenu === typeMenu ? callout !== null : table.found;
+                item.height = item.visible ? item.implicitHeight : 0;
             }
         }
         const inSelection = edit.selectionStart < edit.selectionEnd && clicked >= edit.selectionStart && clicked <= edit.selectionEnd;
@@ -167,7 +173,23 @@ Item {
                 onTriggered: root.act(() => { root.dropWord(root.before); root.setCallout(""); })
             }
         }
-        Line { when: root.hit !== null || root.callout !== null }
+        QQC2.Menu {
+            id: tableMenu
+            title: "Table"
+            icon.name: "table"
+            QQC2.MenuItem { text: "Add row above"; icon.name: "edit-table-insert-row-above"; enabled: root.table.row > 1; onTriggered: root.editTable("rowAbove") }
+            QQC2.MenuItem { text: "Add row below"; icon.name: "edit-table-insert-row-below"; onTriggered: root.editTable("rowBelow") }
+            QQC2.MenuItem { text: "Add column to the left"; icon.name: "edit-table-insert-column-left"; onTriggered: root.editTable("columnLeft") }
+            QQC2.MenuItem { text: "Add column to the right"; icon.name: "edit-table-insert-column-right"; onTriggered: root.editTable("columnRight") }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem { text: "Align left"; icon.name: "format-justify-left"; font.bold: root.table.align === 1; onTriggered: root.editTable("left") }
+            QQC2.MenuItem { text: "Centre"; icon.name: "format-justify-center"; font.bold: root.table.align === 2; onTriggered: root.editTable("center") }
+            QQC2.MenuItem { text: "Align right"; icon.name: "format-justify-right"; font.bold: root.table.align === 3; onTriggered: root.editTable("right") }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem { text: "Delete row"; icon.name: "edit-table-delete-row"; enabled: root.table.row > 1; onTriggered: root.editTable("deleteRow") }
+            QQC2.MenuItem { text: "Delete column"; icon.name: "edit-table-delete-column"; onTriggered: root.editTable("deleteColumn") }
+        }
+        Line { when: root.hit !== null || root.callout !== null || root.table.found }
 
         Entry { text: "Cut"; icon.name: "edit-cut"; enabled: root.hasSelection && root.canEdit; onTriggered: root.act(() => root.edit.cut()) }
         Entry { text: "Copy"; icon.name: "edit-copy"; enabled: root.hasSelection; onTriggered: root.act(() => root.edit.copy()) }
