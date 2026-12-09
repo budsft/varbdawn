@@ -212,22 +212,39 @@ Window {
     }
     /// A click on the text. Live Preview: it opens a link, Ctrl+click shows its
     /// source; Ctrl+click goes to a footnote and back. Reading view: a click
-    /// does either. Source mode: Ctrl+click does. `anchor` and `cursor` are
-    /// from before the click.
+    /// does either. Source mode: Ctrl+click does. Otherwise Ctrl+click selects
+    /// the text inside the markup there. `anchor` and `cursor` are from before
+    /// the click.
     function tapped(x, y, ctrl, anchor, cursor) {
         const hit = hitAt(x, y);
-        if (!hit)
-            return;
-        if (hit.kind === "footnote") {
-            if (ctrl || md.mode === 2)
+        if (hit && hit.kind === "footnote") {
+            if (ctrl || md.mode === 2) {
                 goToFootnote(hit);
-        } else if (md.mode === 2 || ctrl === (md.mode === 1)) {
+                return;
+            }
+        } else if (hit && (md.mode === 2 || ctrl === (md.mode === 1))) {
             // Where the source is showing, a click just edits it.
             if (isRevealed(hit, cursor) || !followLink(hit.start))
                 return;
             // Opening a link leaves the cursor where it was.
             pinned(() => edit.select(anchor, cursor));
+            return;
         }
+        if (ctrl)
+            selectMarkup(x, y, anchor, cursor);
+    }
+    /// Select the text inside the bold, code, link … at a point; if that is
+    /// what was selected, the markup around it.
+    function selectMarkup(x, y, anchor, cursor) {
+        // Where the press put the cursor: the point may show other text by now.
+        const cell = md.cellAt(x, y).pos;
+        const ranges = md.markupAt(cell >= 0 ? cell : edit.cursorPosition);
+        if (ranges.length === 0)
+            return;
+        const a = Math.min(anchor, cursor), b = Math.max(anchor, cursor);
+        const i = ranges.findIndex(r => r.start === a && r.end === b);
+        const r = ranges[Math.min(i + 1, ranges.length - 1)];
+        pinned(() => edit.select(r.start, r.end));
     }
     /// Whether the cursor is in it, so its source is showing.
     function isRevealed(hit, cursor) {
