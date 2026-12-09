@@ -10,6 +10,7 @@
 //! it doesn't cover: `==highlight==`, `%%comments%%`, `#tags`, bare URLs and
 //! callout headers.
 
+pub mod code;
 pub mod embed;
 pub mod obsidian;
 pub mod table;
@@ -56,6 +57,9 @@ pub mod style {
     pub const NUMBERED: u32 = 1 << 20;
     pub const NUMBER_SHIFT: u32 = 21;
     pub const NUMBER_MAX: u32 = 1023;
+    /// In code blocks, where nothing is numbered, the bits from `NUMBER_SHIFT`
+    /// on are the kind of token (see [`super::code::token`]).
+    pub const TOKEN_SHIFT: u32 = NUMBER_SHIFT;
     /// The number is that of a definition (`1.`), not a raised reference.
     pub const NUMBER_DEF: u32 = 1 << 31;
 }
@@ -355,7 +359,7 @@ pub fn analyze(text: &str) -> Analysis {
                         let (l0, l1) = (line_of(r.start), line_of(r.end.saturating_sub(1).max(r.start)));
                         excluded.push(r.clone());
                         match kind_ {
-                            CodeBlockKind::Fenced(_) => {
+                            CodeBlockKind::Fenced(info) => {
                                 for st in &mut ls[l0..=l1] {
                                     st.kind = kind::CODE;
                                 }
@@ -367,6 +371,13 @@ pub fn analyze(text: &str) -> Analysis {
                                     ls[l1].kind = kind::FENCE;
                                 }
                                 ls[l1].flags |= flag::BLOCK_LAST;
+                                if let Some(lang) = code::language(info) {
+                                    let last = if ls[l1].kind == kind::FENCE { l1 } else { l1 + 1 };
+                                    code_spans(text, lang, (l0 + 1..last).map(|l| {
+                                        let line = line_bytes[l]..line_end(l);
+                                        line.start + quote_prefix(&text.as_bytes()[line.clone()], ls[l].quote)..line.end
+                                    }), &mut spans);
+                                }
                                 // Fence lines are hidden unless the cursor is
                                 // somewhere in the block, like Obsidian.
                                 for l in [l0, l1] {
@@ -810,6 +821,30 @@ fn footnote_spans(footnotes: &[FootnoteRange], line_end: impl Fn(usize) -> usize
         if let Some(n) = number {
             let bits = style::NUMBERED | n << style::NUMBER_SHIFT | if def.is_some() { style::NUMBER_DEF } else { 0 };
             spans.push(Span { start: r.end - 1, end: r.end, style: bits, reveal });
+        }
+    }
+}
+
+/// Highlight a code block, given as its lines without their `> `.
+fn code_spans(text: &str, lang: code::Lang, lines: impl Iterator<Item = Range<usize>>, spans: &mut Vec<Span>) {
+    let lines: Vec<Range<usize>> = lines.collect();
+    let mut src = String::new();
+    let mut starts = Vec::with_capacity(lines.len());
+    for l in &lines {
+        starts.push(src.len());
+        src.push_str(&text[l.clone()]);
+        src.push('\n');
+    }
+    for (r, kind) in code::tokens(lang, &src) {
+        let mut l = starts.partition_point(|&s| s <= r.start) - 1;
+        // A comment or string may go over several lines.
+        while l < lines.len() && starts[l] < r.end {
+            let (from, to) = (r.start.max(starts[l]) - starts[l], (r.end - starts[l]).min(lines[l].len()));
+            if from < to {
+                let (start, end) = (lines[l].start + from, lines[l].start + to);
+                spans.push(Span { start, end, style: kind << style::TOKEN_SHIFT, reveal: start..end });
+            }
+            l += 1;
         }
     }
 }

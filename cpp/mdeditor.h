@@ -465,6 +465,7 @@ private:
     QFont m_mono;
     QColor m_text, m_muted, m_faint, m_accent, m_codeBg, m_highlight, m_tagBg, m_tagText, m_link;
     QColor m_headingColor[7]; // by level; [0] unused
+    QColor m_syntax[11];      // by kind of token in code; [0] unused
     QColor m_bold, m_italic, m_code, m_quote, m_list, m_marker;
     qreal m_scale = 1; // zoom, for paddings and indents
     qreal m_fontPx = 16;

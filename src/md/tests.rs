@@ -149,6 +149,24 @@ fn large_document_is_fast() {
 
 
 #[test]
+fn code_is_highlighted() {
+    let kind = |k: u32| k << style::TOKEN_SHIFT;
+    let a = analyze("> ```js\n> /* é\n> x */ let a\n> ```\n\n```\nlet a\n```\n- x\n  ```py\n  def f():\n  ```");
+    assert!(has(&a, 1, 2, 4, kind(code::token::COMMENT)));
+    assert!(has(&a, 2, 2, 4, kind(code::token::COMMENT)));
+    assert!(has(&a, 2, 7, 3, kind(code::token::KEYWORD)));
+    assert!(segs_of(&a, 6).is_empty());
+    assert!(has(&a, 10, 2, 3, kind(code::token::KEYWORD)));
+    // A fence that isn't closed yet.
+    let a = analyze("```rust\nfn x");
+    assert!(has(&a, 1, 0, 2, kind(code::token::KEYWORD)));
+    let code = "fn main() { let x: Vec<u32> = vec![1, 2, 3]; println!(\"{x:?}\"); } // done\n".repeat(13_000);
+    let t = std::time::Instant::now();
+    let a = analyze(&format!("```rust\n{code}```\n"));
+    eprintln!("analyze 1 MB of code: {:.1} ms, {} segs", t.elapsed().as_secs_f64() * 1000.0, a.segs.len());
+}
+
+#[test]
 fn bare_dash_is_not_a_bullet_until_space() {
     let a = analyze("-");
     assert_eq!(a.lines[0].list, list::NONE);
