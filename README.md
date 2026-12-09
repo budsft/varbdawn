@@ -11,7 +11,7 @@ It is a lightweight alternative to Obsidian and Logseq for editing plain markdow
   <img src="docs/screenshot-light.png" alt="A note with headings, tasks, two callouts and a code block, with the outline at the left edge and the formatting pane at the right">
 </picture>
 
-varbdawn is young (0.x). It saves your notes as you type, so keep backups of the ones that matter. [Not yet](#not-yet) lists what is missing.
+varbdawn is young (0.x). It saves your notes as you type, so keep backups of the ones that matter.
 
 The window holds only the text. When windowed it is frameless with rounded corners. Controls fade in when the pointer is near them:
 - a pill with the app icon at the top middle to drag the window (double-click maximizes),
@@ -144,11 +144,6 @@ xdg-mime default varbdawn.desktop text/markdown
 ```
 
 Settings live in `~/.config/varbdawn/config.toml`.
-
-## Not yet
-
-- Pictures from the web, and embedded PDF, audio and video.
-- Typing into a wrapped table cell in place, and sideways scrolling for tables with very many columns.
 
 ## Contributing
 
