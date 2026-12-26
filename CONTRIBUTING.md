@@ -29,7 +29,7 @@ Also useful:
 
 ```sh
 ./target/release/varbdawn --bench FILE.md         # first-frame time
-./target/release/varbdawn --screenshot out.png [--show-chrome] [--show=markup|colors] FILE.md
+./target/release/varbdawn --screenshot out.png [--show-chrome] [--show=markup|settings|colors] FILE.md
 ```
 
 [`tools/bench/compare.sh`](tools/bench/README.md) compares start time, memory and typing with Obsidian and Logseq.
@@ -51,6 +51,7 @@ src/engine.rs  per-window state behind the C++ binding
 src/bridge/    cxx-qt bridges (App, Settings, Engine FFI)
 cpp/mdeditor.* applies formats/block spacing to the TextEdit's document, decorations, keys, files
 cpp/tablelayer.*  draws the grid of tables and their wrapped rows
+shaders/       the light of the close button (baked with qsb at build time)
 qml/           windows, hover chrome, decorations, lazily loaded menu/settings/find/dialogs
 ```
 

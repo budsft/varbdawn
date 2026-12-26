@@ -368,12 +368,14 @@ Window {
         const ca = Qt.application.arguments.find(a => a.startsWith("--cursor="));
         if (ca)
             Qt.callLater(() => edit.cursorPosition = parseInt(ca.slice(9)));
-        // --show=markup|colors|dialogs (testing, with --screenshot). "dialogs"
+        // --show=markup|settings|colors|dialogs (testing, with --screenshot). "dialogs"
         // only loads them, to see that the modules are there.
         if (Qt.application.arguments.includes("--show=dialogs"))
             Qt.callLater(win.dialogs);
         if (Qt.application.arguments.includes("--show=markup"))
             Qt.callLater(win.openMarkup);
+        if (Qt.application.arguments.includes("--show=settings"))
+            Qt.callLater(win.openSettings);
         if (Qt.application.arguments.includes("--show=colors"))
             Qt.callLater(() => win.openSettings(1));
     }
@@ -388,7 +390,7 @@ Window {
             } else if (App.screenshot !== "") {
                 shotTimer.start();
             } else if (App.selftest) {
-                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader, callouts: calloutLoader, suggest: suggestLoader });
+                selfTestLoader.setSource("SelfTest.qml", { md: md, edit: edit, win: win, flick: flick, theme: theme, outline: outlineLoader, tools: toolsLoader, markup: markupLoader, hoverCard: hoverLoader, linkCard: linkLoader, context: contextLoader, callouts: calloutLoader, suggest: suggestLoader, quit: quitLoader });
             }
         }
     }
@@ -738,29 +740,12 @@ Window {
         }
     }
 
-    // Close: top right.
-    ChromeButton {
-        id: closeButton
+    // Close: top right. Loaded when the pointer first comes near.
+    onNearTopRightChanged: if (nearTopRight) lazy(quitLoader, "QuitButton.qml", { win: win, theme: theme })
+    Loader {
+        id: quitLoader
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 10
-        shown: win.nearTopRight
-        baseColor: theme.panelBg
-        border.color: theme.panelBorder
-        hoverColor: theme.red
-        onClicked: win.close()
-        Repeater {
-            model: [45, -45]
-            Rectangle {
-                required property int modelData
-                anchors.centerIn: parent
-                width: 12
-                height: 2
-                radius: 1
-                rotation: modelData
-                color: closeButton.hovered ? "white" : theme.muted
-            }
-        }
     }
 
     // Menu: bottom left.

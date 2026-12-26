@@ -19,6 +19,11 @@ pub struct Config {
     pub readable_line_length: bool,
     pub line_width: f64,
     pub corner_radius: f64,
+    /// Colour of the quit button's light: a key of `tones` in qml/QuitGlow.qml,
+    /// "accent" (the colour theme's) or `#rrggbb`.
+    pub quit_glow: String,
+    /// Draw a × in the light.
+    pub quit_cross: bool,
     /// 0 = Live Preview, 1 = Source, 2 = Reading.
     pub default_view: i32,
     pub autosave: bool,
@@ -47,6 +52,8 @@ impl Default for Config {
             readable_line_length: true,
             line_width: 700.0,
             corner_radius: 12.0,
+            quit_glow: "amber".into(),
+            quit_cross: false,
             default_view: 0,
             autosave: true,
             autosave_delay_ms: 1000,

@@ -17,7 +17,7 @@ The window holds only the text. When windowed it is frameless with rounded corne
 - a pill with the app icon at the top middle to drag the window (double-click maximizes),
 - at the left edge, the note's outline (click to jump), recent notes and the word count,
 - at the right edge, formatting, view mode, zoom, find and colours,
-- a round ✕ at the top right,
+- at the top right, the close button: a light in the corner that rises as the pointer comes closer. Settings → Appearance has its colour (amber, red, plum, blue, green, the theme's accent or your own) and can put an × in it,
 - a round ⋯ menu at the bottom left: new, open, recent, save as, show in folder, find/replace, outline, view mode, fullscreen, always on top, settings, and word and character counts.
 
 Drag any window edge to resize.
@@ -138,7 +138,7 @@ On Debian 13, [`packaging/deb/build.sh`](packaging/deb/build.sh) builds a `.deb`
 ## Build & run
 
 ```sh
-# deps (Arch): rust qt6-base qt6-declarative kirigami qqc2-desktop-style
+# deps (Arch): rust qt6-base qt6-declarative qt6-shadertools kirigami qqc2-desktop-style
 cargo build --release
 ./target/release/varbdawn notes/today.md
 ```

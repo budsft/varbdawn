@@ -8,7 +8,7 @@
 #
 # Build deps (Debian 13), plus Rust from rustup (Debian's is too old):
 #   build-essential dpkg-dev git librsvg2-bin qt6-base-dev qt6-base-dev-tools qt6-declarative-dev
-#   qt6-declarative-dev-tools
+#   qt6-declarative-dev-tools qt6-shader-baker
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"

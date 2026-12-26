@@ -64,7 +64,7 @@ jobs:
       - name: Install the PKGBUILD's dependencies
         run: |
           pacman -Syu --noconfirm --needed git rust librsvg \
-            qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style hicolor-icon-theme
+            qt6-base qt6-declarative qt6-shadertools qt6-svg kirigami qqc2-desktop-style hicolor-icon-theme
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -140,7 +140,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             build-essential dpkg-dev lintian curl ca-certificates git librsvg2-bin \
-            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools
+            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools qt6-shader-baker
 
       - name: Install Rust # Debian's is too old; the package doesn't depend on it
         run: |
