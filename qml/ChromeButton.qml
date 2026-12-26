@@ -7,7 +7,6 @@ Rectangle {
     property bool shown: false
     property color baseColor
     property color hoverColor
-    readonly property bool hovered: area.containsMouse
     signal clicked()
 
     width: 28

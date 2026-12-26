@@ -22,6 +22,7 @@ Item {
     required property Loader context
     required property Loader callouts
     required property Loader suggest
+    required property Loader quit
     property int failures: 0
 
     function check(name, cond, detail) {
@@ -144,6 +145,7 @@ Item {
         codeBlock();
         zoom();
         panes();
+        quitButton();
         markupList();
         colors();
         footnotes();
@@ -345,6 +347,49 @@ Item {
         mouse.mouseMove(c, win.width / 2, win.height / 2);
         mouse.wait(700);
         check("tools close", !tools.item.children[0].visible);
+    }
+    function quitButton() {
+        const at = (x, y) => mouse.mouseMove(win.contentItem, win.width - x, y);
+        const tone = Settings.quitGlow, cross = Settings.quitCross;
+        at(300, 300);
+        mouse.wait(700);
+        check("quit button hidden", !quit.item || !quit.item.visible);
+        at(70, 50);
+        mouse.wait(20);
+        const b = quit.item;
+        check("quit button fades in", b !== null && b.opacity < 1, b && b.opacity);
+        mouse.wait(700);
+        const far = b.heat;
+        at(45, 35);
+        mouse.wait(700);
+        check("its light rises with the pointer", b.opacity === 1 && far > 0 && b.heat > far && b.heat < 1, far + " " + b.heat);
+        at(24, 24);
+        mouse.wait(400);
+        check("lit on the button", b.lit && b.heat === 1, b.heat);
+        Settings.quitCross = false;
+        check("light only", b.crossed === 0);
+        Settings.quitCross = true;
+        check("with an ×", b.crossed === 1);
+        for (const [name, want] of [["blue", b.tones.blue.body], ["accent", theme.accent], ["#12ab9f", "#12ab9f"], ["nonsense", b.tones.amber.body]]) {
+            Settings.quitGlow = name;
+            check("light: " + name, Qt.colorEqual(b.body, want), b.body);
+        }
+        Settings.quitGlow = tone;
+        Settings.quitCross = cross;
+        let closes = 0;
+        const stay = close => { closes++; close.accepted = false; };
+        win.closing.connect(stay);
+        win.forceClose = true; // don't ask about the unsaved text
+        mouse.mouseClick(win.contentItem, win.width - 24, 60);
+        check("a click beside it doesn't close", closes === 0);
+        mouse.mouseClick(win.contentItem, win.width - 24, 24);
+        mouse.wait(50);
+        check("a click on it closes", closes === 1, closes);
+        win.closing.disconnect(stay);
+        win.forceClose = false;
+        at(300, 300);
+        mouse.wait(700);
+        check("quit button fades out", !b.visible, b.opacity);
     }
     function markupList() {
         edit.text = "some word here";

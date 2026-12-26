@@ -22,6 +22,8 @@ pub mod qobject {
         #[qproperty(bool, readable_line_length)]
         #[qproperty(f64, line_width)]
         #[qproperty(f64, corner_radius)]
+        #[qproperty(QString, quit_glow)]
+        #[qproperty(bool, quit_cross)]
         #[qproperty(i32, default_view)]
         #[qproperty(bool, autosave)]
         #[qproperty(i32, autosave_delay_ms)]
@@ -69,6 +71,8 @@ pub struct SettingsRust {
     readable_line_length: bool,
     line_width: f64,
     corner_radius: f64,
+    quit_glow: QString,
+    quit_cross: bool,
     default_view: i32,
     autosave: bool,
     autosave_delay_ms: i32,
@@ -103,6 +107,8 @@ impl From<&Config> for SettingsRust {
             readable_line_length: c.readable_line_length,
             line_width: c.line_width,
             corner_radius: c.corner_radius,
+            quit_glow: QString::from(c.quit_glow.as_str()),
+            quit_cross: c.quit_cross,
             default_view: c.default_view,
             autosave: c.autosave,
             autosave_delay_ms: c.autosave_delay_ms,
@@ -142,6 +148,8 @@ impl SettingsRust {
             readable_line_length: self.readable_line_length,
             line_width: self.line_width,
             corner_radius: self.corner_radius,
+            quit_glow: self.quit_glow.to_string(),
+            quit_cross: self.quit_cross,
             default_view: self.default_view,
             autosave: self.autosave,
             autosave_delay_ms: self.autosave_delay_ms,
@@ -174,6 +182,8 @@ impl qobject::Settings {
         self.as_mut().set_readable_line_length(d.readable_line_length);
         self.as_mut().set_line_width(d.line_width);
         self.as_mut().set_corner_radius(d.corner_radius);
+        self.as_mut().set_quit_glow(QString::from(d.quit_glow.as_str()));
+        self.as_mut().set_quit_cross(d.quit_cross);
         self.as_mut().set_default_view(d.default_view);
         self.as_mut().set_autosave(d.autosave);
         self.as_mut().set_autosave_delay_ms(d.autosave_delay_ms);
@@ -205,5 +215,19 @@ impl qobject::Settings {
 
     fn config_path(&self) -> QString {
         QString::from(config::path().to_string_lossy().as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_button_survives_a_round_trip_and_old_configs_get_plain_amber() {
+        let old: Config = toml::from_str("corner_radius = 8.0").unwrap();
+        assert_eq!((old.quit_glow.as_str(), old.quit_cross), ("amber", false));
+        let cfg = Config { quit_glow: "#12ab9f".into(), quit_cross: true, ..old };
+        let back = SettingsRust::from(&cfg).to_config();
+        assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&cfg).unwrap());
     }
 }

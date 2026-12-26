@@ -26,6 +26,13 @@ Item {
         win.contentItem.forceActiveFocus();
     }
 
+    /// Ask for the colour of an element, or of the close button's light ("quitGlow").
+    function pickColor(element, current) {
+        colorDialog.element = element;
+        colorDialog.selectedColor = current;
+        colorDialog.open();
+    }
+
     visible: opacity > 0.01
     opacity: opened ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -122,6 +129,84 @@ Item {
                             from: 0; to: 24; stepSize: 1
                             value: Settings.cornerRadius
                             onMoved: Settings.cornerRadius = value
+                        }
+                        QQC2.CheckBox {
+                            Kirigami.FormData.label: "Close button:"
+                            text: "Show an × in the light"
+                            checked: Settings.quitCross
+                            onToggled: Settings.quitCross = checked
+                        }
+                        GridLayout {
+                            Kirigami.FormData.label: "Its light:"
+                            columns: card.width > 480 ? 4 : 3
+                            rowSpacing: Kirigami.Units.smallSpacing
+                            columnSpacing: Kirigami.Units.smallSpacing
+                            Repeater {
+                                model: [
+                                    { tone: "amber", name: "Amber" },
+                                    { tone: "red", name: "Red" },
+                                    { tone: "plum", name: "Plum" },
+                                    { tone: "blue", name: "Blue" },
+                                    { tone: "green", name: "Green" },
+                                    { tone: "accent", name: "Accent of the colour theme" },
+                                    { tone: "#", name: "Your own colour…" }
+                                ]
+                                // The lit window corner in miniature.
+                                QQC2.AbstractButton {
+                                    id: light
+                                    required property var modelData
+                                    readonly property bool own: modelData.tone === "#"
+                                    readonly property bool current: own ? Settings.quitGlow.startsWith("#") : Settings.quitGlow === modelData.tone
+                                    implicitWidth: 66
+                                    implicitHeight: 44
+                                    text: modelData.name
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checked: current
+                                    onClicked: {
+                                        if (own)
+                                            root.pickColor("quitGlow", current ? Settings.quitGlow : root.theme.accent);
+                                        else
+                                            Settings.quitGlow = modelData.tone;
+                                    }
+                                    QQC2.ToolTip.text: text
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: root.theme.bg
+                                    }
+                                    contentItem: Item {
+                                        QuitGlow {
+                                            anchors.fill: parent
+                                            visible: !light.own || light.current
+                                            tone: light.own ? Settings.quitGlow : light.modelData.tone
+                                            accent: root.theme.accent
+                                            crossed: Settings.quitCross ? 1 : 0
+                                            heat: 1
+                                            flare: light.down ? 1 : 0
+                                            area: Qt.size(120, 80)
+                                            corner: 6 * area.width / width
+                                        }
+                                        Kirigami.Icon {
+                                            anchors.centerIn: parent
+                                            width: 18
+                                            height: 18
+                                            visible: light.own
+                                            source: "color-picker"
+                                            color: root.theme.muted
+                                            isMask: true
+                                        }
+                                        Rectangle {
+                                            readonly property bool marked: light.current || light.visualFocus
+                                            anchors.fill: parent
+                                            radius: 6
+                                            color: "transparent"
+                                            border.width: marked ? 2 : 1
+                                            border.color: marked ? Kirigami.Theme.highlightColor : Qt.rgba(0.5, 0.5, 0.5, 0.4)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         QQC2.ComboBox {
                             Kirigami.FormData.label: "Default view:"
@@ -221,11 +306,7 @@ Item {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                colorDialog.element = element.modelData.key;
-                                                colorDialog.selectedColor = root.theme.elementColor(element.modelData.key);
-                                                colorDialog.open();
-                                            }
+                                            onClicked: root.pickColor(element.modelData.key, root.theme.elementColor(element.modelData.key))
                                         }
                                     }
                                     QQC2.Label { Layout.fillWidth: true; elide: Text.ElideRight; text: element.modelData.label }
@@ -347,7 +428,13 @@ Item {
     ColorDialog {
         id: colorDialog
         property string element
-        // "#rrggbb": no transparency.
-        onAccepted: root.theme.setColor(element, String(Qt.rgba(selectedColor.r, selectedColor.g, selectedColor.b, 1)))
+        onAccepted: {
+            // "#rrggbb": no transparency.
+            const c = String(Qt.rgba(selectedColor.r, selectedColor.g, selectedColor.b, 1));
+            if (element === "quitGlow")
+                Settings.quitGlow = c;
+            else
+                root.theme.setColor(element, c);
+        }
     }
 }
